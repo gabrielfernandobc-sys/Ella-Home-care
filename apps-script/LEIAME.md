@@ -3,6 +3,9 @@
 Funciona **dentro da sua conta Google**. Não precisa de computador ligado, servidor, Google Cloud nem chave de IA.
 **Custo: zero.**
 
+> **Depois de instalar, abra ⚙️ Ajustes → Testar tudo.** Ele confere cada parte (planilha, leitor de fotos, Gmail,
+> internet, link do celular) sem mexer nas compras e diz o que falta.
+>
 > **Antes de usar na planilha de verdade, teste numa cópia:** no Google Planilhas, **Arquivo → Fazer uma cópia**,
 > e faça os primeiros lançamentos nela. Quando estiver tudo certo, troque para a planilha original
 > (**Ajustes → Usar outra planilha**).
@@ -72,14 +75,22 @@ Esqueceu o link? Na planilha, menu **Compras Express → Link para abrir no celu
 1. **Primeira vez:** escolha a aba das compras e confira o que vai em cada coluna (o app sugere). O app nunca mexe nas
    colunas com fórmula.
 2. **📷 Tirar foto** ou **📁 Escolher arquivos** (pode escolher vários: fotos, prints, PDFs e XMLs).
-   - Se tiver **código de barras ou QR Code**, deixe ele aparecer na foto.
+   - Se tiver **código de barras ou QR Code**, deixe ele aparecer na foto. Ou toque em **🔍 Ler código de barras ao vivo**
+     e aponte a câmera (se o celular não deixar abrir a câmera por ali, o botão some e a foto faz o mesmo papel).
+     Depois de ler o código, dá para tirar a foto da nota (para os itens) ou **enviar só o código**.
    - **Nota comprida?** Marque *"As próximas fotos são da MESMA nota"*, tire uma foto de cada parte e toque em **Ler esta nota**.
    - **Sem internet?** As notas ficam guardadas no celular e são enviadas sozinhas quando o sinal voltar (com o app aberto).
 3. Confira cada linha:
    - 🟢 **verde**: está tudo conferido;
    - 🟡 **amarelo**: complete ou confira os campos destacados (inclui *preço bem acima do normal*);
    - 🔴 **vermelho**: tem erro ou a nota já está na planilha. Só entra com **Lançar mesmo assim**.
+   Os botões 🟡 / 🔴 / 🟢 mostram só as linhas daquela cor. O número amarelo ao lado do nome do app é quantas linhas
+   esperam conferência.
 4. Marque **Conferi, pode lançar** e toque em **Lançar na planilha**.
+
+**Menos amarelo com o tempo:** quando o CNPJ da nota já aparece na sua planilha, o fornecedor fica com o mesmo nome que
+você já usa (e deixa de pedir conferência). Um produto que já foi lançado com uma categoria recebe a mesma categoria.
+Isso só acontece com correspondência exata e nunca muda números.
 
 As linhas novas entram **depois da última compra** (antes da linha de totais, se houver, e a soma é ajustada).
 Nada do que já existe é apagado ou mudado. Se você mandar a mesma nota duas vezes, o app avisa e não duplica. Isso vale
@@ -92,6 +103,12 @@ também quando você corrige o CNPJ ou o número à mão.
     (ex.: crie um filtro no Gmail que marca os e-mails de fornecedores como "Notas"), busca XML e PDF só desses e-mails.
   - **Pasta do Drive:** cria a pasta **"Notas a lançar"**. O que você colocar lá entra na revisão.
   - Tudo cai na **revisão**: nada é lançado sem você conferir. Cada anexo é lido uma vez só.
+  - **Aviso por e-mail** (opcional): quando a busca encontra notas, chega um e-mail para você dizendo só quantas linhas há.
+- **⚙️ Ajustes → Cupom fiscal (experimental):** com o QR Code do cupom (NFC-e), o app busca os itens no site oficial da
+  Sefaz (só endereços .gov.br). Os itens só entram se cada um conferir e a soma bater com o total; senão, aparece um aviso.
+  Cada estado tem um site diferente, por isso pode não funcionar no seu.
+- **⚙️ Ajustes → Copiar relatório para suporte:** se algo der errado, toque em **Testar tudo**, depois em
+  **Copiar relatório** e mande o texto para quem instalou. Ele não leva nomes, números das notas nem e-mails.
 
 Quando você corrige o nome de um produto ou fornecedor, o app aprende e corrige sozinho da próxima vez, sempre avisando.
 
@@ -103,6 +120,8 @@ Quando você corrige o nome de um produto ou fornecedor, o app aprende e corrige
 | Documentos + Drive | criar o documento temporário que lê o texto da foto (apagado na hora) e ler a pasta "Notas a lançar" |
 | Gmail (**só leitura**) | procurar anexos de notas, só se você ligar em Ajustes. O app **não envia, não apaga e não marca** e-mails |
 | Executar quando você não está usando | a busca diária, só se você ligar |
+| Enviar e-mail como você | só o aviso de notas novas, só para você, só se você ligar |
+| Acessar a internet | buscar itens no site da Sefaz (se você ligar), procurar atualização e o teste de internet |
 
 ## Privacidade
 
@@ -114,10 +133,13 @@ Quando você corrige o nome de um produto ou fornecedor, o app aprende e corrige
 
 ## Atualizar para uma versão nova
 
-Cole de novo os três arquivos (passos 4 a 6 do Jeito B) e salve. Depois: **Implantar → Gerenciar implantações → ✏️ editar →
+**⚙️ Ajustes → Procurar atualização** diz se há versão nova. Para atualizar, cole de novo os três arquivos
+(passos 4 a 6 do Jeito B) e salve. Depois: **Implantar → Gerenciar implantações → ✏️ editar →
 Versão: Nova versão → Implantar**. O link continua o mesmo. Suas configurações e o histórico continuam.
 
 ## Problemas comuns
+
+Comece sempre por **⚙️ Ajustes → Testar tudo**: ele aponta o que falta.
 
 - **"Falta um passo para ler fotos e PDFs"** → o manifesto (passo 4) não foi colado. Outra opção: à esquerda,
   **Serviços → + → Drive API → Adicionar**.
@@ -127,6 +149,8 @@ Versão: Nova versão → Implantar**. O link continua o mesmo. Suas configuraç
   usa o texto normalmente.
 - **Pede para fazer login no celular** → abra o link com a **mesma conta Google** dona da planilha.
 - **"Lançar" demora** → o Google leva alguns segundos. Não feche a tela até aparecer a mensagem verde.
+- **"Há outra operação em andamento"** → alguém (ou a busca automática) está lançando ao mesmo tempo. Espere alguns
+  segundos e tente de novo. É isso que impede duas pessoas de gravarem uma por cima da outra.
 
 ---
 
@@ -134,6 +158,8 @@ Versão: Nova versão → Implantar**. O link continua o mesmo. Suas configuraç
 
 - O código-fonte fica em `apps-script/src`: `Logica.js` é pura e testada no Node; `Servidor.js` usa os serviços do Google;
   `Index.html` é a tela; `appsscript.json` traz os escopos (explícitos e mínimos: Gmail só leitura).
+- A versão fica em `CE_VERSAO` (`Servidor.js`) e no arquivo `apps-script/VERSAO` (que o botão "Procurar atualização"
+  lê). Ao publicar uma versão nova, mude os dois (um teste confere que são iguais).
 - `npm run apps-script` gera `apps-script/dist`. Rode sempre e commite junto (um teste confere se está atualizado).
 - Testes: `tests/apps-script.test.ts` (leitura, código, preço, resumo) e `tests/apps-script-servidor.test.ts` (fluxo
   completo, Gmail, pasta e outra planilha, sobre o simulador `tests/simulador-apps-script.ts`).

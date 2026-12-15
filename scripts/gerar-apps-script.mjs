@@ -10,7 +10,7 @@ export function gerarCodigo() {
   const aviso =
     "// Compras Express — versão gratuita para celular.\n" +
     "// ARQUIVO GERADO por `npm run apps-script`. Copie TUDO e cole no arquivo Código.gs do Apps Script.\n\n";
-  return aviso + fs.readFileSync(path.join(src, "Logica.js"), "utf8") + "\n\n" + fs.readFileSync(path.join(src, "Servidor.js"), "utf8");
+  return aviso + ["Logica.js", "Servidor.js", "ImagemTeste.js"].map((f) => fs.readFileSync(path.join(src, f), "utf8")).join("\n\n");
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {

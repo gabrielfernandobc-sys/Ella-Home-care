@@ -199,5 +199,114 @@ describe("Apps Script: fluxo completo na planilha simulada", () => {
     expect(outra.compras.getLastRow()).toBe(3 + NOTAS[0].itens.length);
     expect(abas.map((a) => a.nome)).toEqual(["Compras"]);
   });
+
+  it("fornecedor pelo CNPJ que já está na planilha: deixa de ser amarelo", () => {
+    const { ctx, compras } = ambiente({ ocr: "PAPELARIA GAMA DEMONSTRACAO ME\nCNPJ 33.444.555/0001-81\nEmissão 21/11/2026\nCaneta azul 2 42,00 84,00\nTotal R$ 84,00" });
+    compras.insertRowsAfter(2, 1);
+    compras.getRange(3, 1, 1, 8).setValues([[new Date(2026, 9, 5), "Papelaria Gama Ltda", "'33.444.555/0001-81", "'2100", "Papel A4", 1, 30, 30]]);
+    configurar(ctx);
+    ctx.ceProcessar({ nome: "print.jpg", mime: "image/jpeg", base64: b64("print") });
+    const p = ctx.cePendentes()[0];
+    expect(p.valores.fornecedor).toBe("Papelaria Gama Ltda");
+    expect(p.problemas.some((x: { campo?: string; nivel: string }) => x.campo === "fornecedor" && x.nivel !== "info")).toBe(false);
+    expect(p.cor).toBe("verde");
+  });
+
+  it("corrigir o CNPJ à mão também traz o fornecedor da planilha", () => {
+    const { ctx, compras } = ambiente({ ocr: "Loja Qualquer Ltda\nNF 5\nEmissão 21/11/2026\nCaneta azul 2 42,00 84,00\nTotal R$ 84,00" });
+    compras.insertRowsAfter(2, 1);
+    compras.getRange(3, 1, 1, 8).setValues([[new Date(2026, 9, 5), "Papelaria Gama Ltda", "'33.444.555/0001-81", "'2100", "Papel A4", 1, 30, 30]]);
+    configurar(ctx);
+    ctx.ceProcessar({ nome: "print.jpg", mime: "image/jpeg", base64: b64("print") });
+    const p = ctx.ceEditar(ctx.cePendentes()[0].id, "cnpj", "33.444.555/0001-81");
+    expect(p[0].valores.fornecedor).toBe("Papelaria Gama Ltda");
+  });
+
+  it("cupom: só com o QR Code e os itens do site da Sefaz (ligado em Ajustes)", () => {
+    // Chave fictícia de NFC-e (modelo 65), com dígito verificador calculado.
+    const base = "35261133444555000181650010000012341000012345".slice(0, 43);
+    let soma = 0, peso = 2;
+    for (let i = base.length - 1; i >= 0; i--) { soma += +base[i] * peso; peso = peso === 9 ? 2 : peso + 1; }
+    const dv = soma % 11 < 2 ? 0 : 11 - (soma % 11);
+    const chave = base + dv;
+    const url = "https://www.sefaz.exemplo.gov.br/nfce/qrcode?p=" + chave + "|2|1|21|48.90|dig|1|hash";
+    const html = "<table><tr><td>DIPIRONA 500MG (Código: 1)<br>Qtde.:2 UN: CX Vl. Unit.: 4,50</td><td>9,00</td></tr><tr><td>LUVA PROCEDIMENTO M<br>Qtde.:1 UN: CX Vl. Unit.: 39,90</td><td>39,90</td></tr></table>";
+    const { ctx, buscas } = ambiente({ web: { [url]: { codigo: 200, texto: html } } });
+    configurar(ctx);
+    // Desligado: não abre site nenhum.
+    const sem = ctx.ceProcessar({ nome: "cupom", codigo: url });
+    expect(sem.ok).toBe(true);
+    expect(buscas).toHaveLength(0);
+    ctx.ceDescartarArquivo(ctx.cePendentes()[0].arquivoId);
+    ctx.ceSalvarAutomacao({ gmail: false, pasta: false, sefaz: true });
+    const r = ctx.ceProcessar({ nome: "cupom", codigo: url });
+    expect(r.mensagem).toMatch(/Sefaz/);
+    const p = ctx.cePendentes();
+    expect(p.map((x: { valores: { descricao: string } }) => x.valores.descricao)).toEqual(["DIPIRONA 500MG", "LUVA PROCEDIMENTO M"]);
+    expect(p[0].valores).toMatchObject({ total_nota: 48.9, data: "2026-11-21", numero: "1234" });
+    // Mandar o mesmo código de novo não duplica.
+    expect(ctx.ceProcessar({ nome: "cupom", codigo: url }).repetido).toBe(true);
+    // QR de site que não é .gov.br: nunca é aberto.
+    const falso = "https://exemplo.invalid/qr?p=" + chave + "|2|1|21|48.90|d|1|h";
+    ctx.ceDescartarArquivo(p[0].arquivoId);
+    ctx.ceProcessar({ nome: "cupom2", codigo: falso });
+    expect(buscas.filter((b) => b.includes("exemplo.invalid"))).toHaveLength(0);
+  });
+
+  it("lançar e desfazer usam a trava geral do script (protege no link único)", () => {
+    const { ctx, travas } = ambiente();
+    configurar(ctx);
+    ctx.ceProcessar({ nome: "n.xml", mime: "text/xml", base64: b64(montarXmlNfe(NOTAS[0])) });
+    ctx.ceAprovarVerdes();
+    ctx.ceLancar();
+    ctx.ceDesfazer();
+    expect(travas.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(travas)).toEqual(new Set(["script"]));
+  });
+
+  it("aviso por e-mail da busca automática só leva números", () => {
+    const xml = montarXmlNfe(NOTAS[0]);
+    const { ctx, emails } = ambiente({ gmail: [{ id: "m1", anexos: [{ nome: "nfe.xml", conteudo: xml }] }] });
+    configurar(ctx);
+    ctx.ceSalvarAutomacao({ gmail: true, pasta: false, avisarEmail: true });
+    ctx.ceImportarAutomatico();
+    expect(emails).toHaveLength(1);
+    expect(emails[0].subject).toMatch(/linha\(s\) esperando/);
+    expect(emails[0].body).not.toContain(NOTAS[0].fornecedor);
+    ctx.ceImportarAutomatico();
+    expect(emails).toHaveLength(1); // nada novo, nenhum e-mail
+  });
+
+  it("testar tudo: confere cada parte sem mexer nas compras", () => {
+    const versao = fs.readFileSync("apps-script/VERSAO", "utf8").trim();
+    const { ctx, compras, abas } = ambiente({ ocr: "COMPRAS EXPRESS TESTE", web: { [urlVersao()]: { codigo: 200, texto: versao + "\n" } } });
+    configurar(ctx);
+    const antes = JSON.stringify(compras.dados);
+    const nomes = abas.map((a) => a.nome).join();
+    const r = ctx.ceTestarTudo();
+    const porNome = Object.fromEntries(r.itens.map((i: { nome: string; ok: boolean | null }) => [i.nome, i.ok]));
+    expect(porNome).toMatchObject({
+      "Planilha de compras": true,
+      "Gravar e apagar (numa aba de teste)": true,
+      "Ler fotos e PDFs (Drive)": true,
+      "Gmail (só leitura)": true,
+      "Busca automática": null,
+      "Internet (Sefaz e atualizações)": true,
+      "Link para o celular": false, // não publicado no simulador
+    });
+    expect(JSON.stringify(compras.dados)).toBe(antes);
+    expect(abas.map((a) => a.nome).join()).toBe(nomes);
+  });
+
+  it("versão: o arquivo VERSAO bate com o código e a atualização é detectada", () => {
+    const versao = fs.readFileSync("apps-script/VERSAO", "utf8").trim();
+    expect(fs.readFileSync("apps-script/src/Servidor.js", "utf8")).toContain(`var CE_VERSAO = "${versao}";`);
+    const { ctx } = ambiente({ web: { [urlVersao()]: { codigo: 200, texto: "2999.1.0" } } });
+    expect(ctx.ceVerificarVersao()).toMatchObject({ atual: versao, nova: "2999.1.0", haNova: true });
+  });
 });
+
+function urlVersao() {
+  return fs.readFileSync("apps-script/src/Servidor.js", "utf8").match(/var CE_URL_VERSAO = "([^"]+)"/)![1];
+}
 

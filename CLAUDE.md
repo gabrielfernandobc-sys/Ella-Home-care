@@ -42,6 +42,9 @@ total); o resto fica vazio + amarelo. Mesmas regras inegociáveis. `src/Logica.j
 leitura, via serviço avançado `Gmail`; nunca `mail.google.com`). Configuração por pessoa em UserProperties; a planilha
 pode ser outra (`planilhaId`, modo "link único"). Busca no Gmail/pasta só põe na revisão (nunca lança). Código de barras/QR
 vence o OCR, mas a diferença vira aviso; alerta de preço só avisa. Testes usam `tests/simulador-apps-script.ts`.
+Fornecedor pelo CNPJ e categoria pela descrição só com correspondência exata do que já está na planilha. Itens da Sefaz
+(experimental, desligado): só URL `.gov.br` e só se cada item conferir e a soma bater. Escritas usam `ceTrava_()` (trava
+do script). Versão em `CE_VERSAO` = `apps-script/VERSAO`. Relatório de erro passa por `ceRedigir` (sem dados de notas).
 
 ## Stack
 

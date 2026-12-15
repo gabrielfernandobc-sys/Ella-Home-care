@@ -379,27 +379,34 @@ function ceLerTexto(textoBruto) {
 
   // Itens: linhas que terminam com quantidade, unitário e total, e que CONFEREM (qtd × unit = total).
   var itens = [];
+  // Unidades sem ambiguidade. "M", "L", "G" e "ML" ficam de fora: podem ser tamanho ou dose e fazem parte do nome.
+  var UNID = /^(UN|UND|UNID|CX|PCT|PC|FR|FRS|GL|KG|AMP|TB|SC|RL|RS)$/i;
   for (var t = 0; t < linhas.length; t++) {
     var linha = linhas[t].replace(/R\$\s*/g, "");
-    var ns = linha.match(CE_NUMERO_RE);
-    if (!ns || ns.length < 3) continue;
-    var tot = ceNumero(ns[ns.length - 1]);
-    var unit = ceNumero(ns[ns.length - 2]);
-    var qtd = ceNumero(ns[ns.length - 3]);
+    var achados = [], mm;
+    var reN = new RegExp(CE_NUMERO_RE.source, "g");
+    while ((mm = reN.exec(linha))) achados.push({ texto: mm[0], ini: mm.index, fim: mm.index + mm[0].length });
+    if (achados.length < 3) continue;
+    var nTot = achados[achados.length - 1], nUnit = achados[achados.length - 2], nQtd = achados[achados.length - 3];
+    var tot = ceNumero(nTot.texto);
+    var unit = ceNumero(nUnit.texto);
+    var qtd = ceNumero(nQtd.texto);
     if (tot === null || unit === null || qtd === null || qtd <= 0 || tot <= 0) continue;
     if (Math.abs(qtd * unit - tot) > Math.max(0.02, tot * 0.005)) continue;
-    var pos = linha.lastIndexOf(ns[ns.length - 3]);
-    var desc = linha
-      .slice(0, pos)
-      .replace(/\b(UN|UND|CX|PCT|FR|GL|KG|L|RS|PC|M)\b\s*$/i, function (u) {
-        return " " + u;
-      })
-      .trim();
+    // Entre a quantidade e o unitário só pode haver uma unidade (ex.: "2 CX 4,50 9,00").
+    var entre = linha.slice(nQtd.fim, nUnit.ini).trim();
     var un = null;
-    var mu = desc.match(/\s(UN|UND|CX|PCT|FR|GL|KG|L|RS|PC|M)$/i);
-    if (mu) {
-      un = mu[1].toUpperCase();
-      desc = desc.slice(0, mu.index).trim();
+    if (entre) {
+      if (!UNID.test(entre)) continue;
+      un = entre.toUpperCase();
+    }
+    var desc = linha.slice(0, nQtd.ini).trim();
+    if (!un) {
+      var mu = desc.match(/\s(\S+)$/);
+      if (mu && UNID.test(mu[1])) {
+        un = mu[1].toUpperCase();
+        desc = desc.slice(0, mu.index).trim();
+      }
     }
     desc = desc.replace(/^\d+\s+/, "").replace(/[|•·]+/g, " ").trim();
     if (desc.length < 3 || /total|subtotal|desconto|frete/i.test(desc)) continue;
@@ -827,14 +834,88 @@ function ceRegistrosDaGrade(valores, mapeamento) {
 
 /** Índice para achar duplicatas e preços de referência. Os preços só vêm da coluna "valor unitário". */
 function ceIndiceDaPlanilha(registros) {
-  var chaves = {}, precos = {};
+  var chaves = {}, precos = {}, fornecedores = {}, categorias = {};
   registros.forEach(function (r) {
     ceChavesDocumento(r).forEach(function (k) { chaves[k] = 1; });
     var d = ceNormalizar(r.descricao);
     var u = ceNumero(String(r.unitario === undefined ? "" : r.unitario).replace(/R\$\s*/i, ""));
     if (d && u !== null && u > 0) (precos[d] = precos[d] || []).push(u);
+    // Nome do fornecedor como já está escrito na planilha, pelo CNPJ (válido). Vale o mais recente.
+    var cnpj = ceDigitos(r.cnpj);
+    var nome = String(r.fornecedor || "").trim();
+    if (nome && ceCnpjValido(cnpj)) fornecedores[cnpj] = nome;
+    var cat = String(r.categoria || "").trim();
+    if (d && cat) categorias[d] = cat;
   });
-  return { chaves: chaves, precos: precos };
+  return { chaves: chaves, precos: precos, fornecedores: fornecedores, categorias: categorias };
+}
+
+/**
+ * Usa o que já está na planilha, só por correspondência EXATA:
+ * - fornecedor: pelo CNPJ (válido) — o nome fica igual ao que você já usa;
+ * - categoria: pela mesma descrição de produto.
+ * Devolve as notas (avisos informativos) do que foi trocado. Nunca mexe em número.
+ */
+function ceAplicarHistorico(linhas, doc, idx) {
+  var notas = [];
+  var p0 = linhas[0] || {};
+  var cnpj = ceDigitos(p0.cnpj);
+  var nome = ceCnpjValido(cnpj) ? (idx.fornecedores || {})[cnpj] : null;
+  if (nome) {
+    if (p0.fornecedor && ceNormalizar(p0.fornecedor) !== ceNormalizar(nome)) notas.push("fornecedor “" + p0.fornecedor + "” → “" + nome + "” (pelo CNPJ)");
+    linhas.forEach(function (l) { l.fornecedor = nome; });
+    doc.incertos = (doc.incertos || []).filter(function (c) { return c !== "fornecedor"; });
+  }
+  linhas.forEach(function (l) {
+    var cat = (idx.categorias || {})[ceNormalizar(l.descricao)];
+    if (cat && cat !== l.categoria) {
+      if (l.categoria) notas.push("categoria de “" + l.descricao + "” → “" + cat + "”");
+      l.categoria = cat;
+    }
+  });
+  return notas;
+}
+
+// ---------------------------------------------------------------- site da Sefaz (cupom NFC-e)
+
+/** Só endereços oficiais (https, terminando em .gov.br). Um QR Code qualquer não faz o app abrir outro site. */
+function ceUrlSefazPermitida(url) {
+  var m = String(url || "").match(/^https?:\/\/([^\/?#:]+)(?::\d+)?([\/?#]|$)/i);
+  return !!m && /(^|\.)gov\.br$/i.test(m[1]);
+}
+
+/** Página de consulta do cupom → texto com um item por linha, no formato que ceLerTexto entende. */
+function ceTextoDaSefaz(html) {
+  var t = String(html || "")
+    .replace(/\s+/g, " ")
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<\/(tr|div|p|li|h\d|table)>/gi, "\n")
+    .replace(/<\/t[dh]>/gi, " ")
+    .replace(/<[^>]+>/g, " ");
+  t = ceEntidades(t.replace(/&nbsp;/gi, " "))
+    .replace(/\(\s*C[óo]digo:?\s*[\w.-]+\s*\)/gi, " ")
+    .replace(/Qtde\.?:?/gi, " ")
+    .replace(/\bUN:\s*([A-Za-z]{1,4})\b/g, " $1 ")
+    .replace(/Vl\.?\s*Unit\.?:?/gi, " ")
+    .replace(/Vl\.?\s*Total:?/gi, " ")
+    .replace(/[ \t\u00a0]+/g, " ");
+  return t
+    .split("\n")
+    .map(function (l) { return l.trim(); })
+    .filter(Boolean)
+    .join("\n");
+}
+
+// ---------------------------------------------------------------- relatório de erro sem dados
+
+/** Tira do texto o que pode ser dado de nota ou pessoa: nomes entre aspas, números longos e e-mails. */
+function ceRedigir(texto) {
+  return String(texto || "")
+    .replace(/[“"«][^”"»]{0,200}[”"»]/g, "“…”")
+    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "(e-mail)")
+    .replace(/\d[\d.\/\-\s]{6,}\d/g, "(número)")
+    .slice(0, 300);
 }
 
 /** Só AVISA quando o preço está bem acima do que costuma ser. Nunca muda valor. */
@@ -901,5 +982,6 @@ if (typeof module !== "undefined") {
     ceAnalisarAba: ceAnalisarAba, ceConfere: ceConfere, ceEstenderIntervalos: ceEstenderIntervalos, ceValorCelula: ceValorCelula, CE_CAMPOS: CE_CAMPOS,
     ceDadosDoCodigo: ceDadosDoCodigo, ceAplicarCodigo: ceAplicarCodigo, ceRegistrosDaGrade: ceRegistrosDaGrade,
     ceIndiceDaPlanilha: ceIndiceDaPlanilha, ceAlertaPreco: ceAlertaPreco, ceResumir: ceResumir,
+    ceAplicarHistorico: ceAplicarHistorico, ceUrlSefazPermitida: ceUrlSefazPermitida, ceTextoDaSefaz: ceTextoDaSefaz, ceRedigir: ceRedigir,
   };
 }
