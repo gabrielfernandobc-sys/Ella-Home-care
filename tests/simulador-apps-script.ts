@@ -68,12 +68,13 @@ function novaPlanilha(id: string, nome: string) {
     getSheets: () => abas,
     getSheetByName: (n: string) => abas.find((a) => a.nome === n) ?? null,
     insertSheet: (n: string) => { const a = new Aba(n); abas.push(a); return a; },
+    deleteSheet: (a: Aba) => { abas.splice(abas.indexOf(a), 1); },
   };
   return { ss, abas, compras };
 }
 
 type Anexo = { nome: string; conteudo: string };
-export type Opcoes = { ocr?: string | string[]; gmail?: { id: string; anexos: Anexo[] }[]; pasta?: { id: string; nome: string; conteudo: string }[]; linkUnico?: boolean };
+export type Opcoes = { web?: Record<string, { codigo: number; texto: string }>; ocr?: string | string[]; gmail?: { id: string; anexos: Anexo[] }[]; pasta?: { id: string; nome: string; conteudo: string }[]; linkUnico?: boolean };
 
 export function ambiente(opcoes: Opcoes | string = {}) {
   const op: Opcoes = typeof opcoes === "string" ? { ocr: opcoes } : opcoes;
@@ -86,6 +87,10 @@ export function ambiente(opcoes: Opcoes | string = {}) {
   const ocrs = Array.isArray(op.ocr) ? op.ocr.slice() : null;
   const gatilhos: { f: string }[] = [];
   const consultasGmail: string[] = [];
+  const travas: string[] = [];
+  const buscas: string[] = [];
+  const emails: { to: string; subject: string; body: string }[] = [];
+  const trava = (tipo: string) => ({ tryLock: () => { travas.push(tipo); return true; }, releaseLock: () => {} });
   const b64url = (t: string) => Buffer.from(t, "utf8").toString("base64url");
   const g = {
     SpreadsheetApp: {
@@ -101,12 +106,24 @@ export function ambiente(opcoes: Opcoes | string = {}) {
       computeDigest: (_: string, b: number[]) => Array.from(crypto.createHash("sha256").update(Buffer.from(b)).digest()).map((x) => (x > 127 ? x - 256 : x)),
       base64Decode: (s: string) => Array.from(Buffer.from(s, "base64")),
       base64DecodeWebSafe: (s: string) => Array.from(Buffer.from(s, "base64url")),
-      newBlob: (b: number[], tipo?: string) => ({ getDataAsString: () => Buffer.from(b).toString("utf8"), getContentType: () => tipo, getBytes: () => b }),
+      newBlob: (dado: number[] | string, tipo?: string) => {
+        const b = typeof dado === "string" ? Array.from(Buffer.from(dado, "utf8")) : dado;
+        return { getDataAsString: () => Buffer.from(b).toString("utf8"), getContentType: () => tipo, getBytes: () => b };
+      },
       getUuid: () => crypto.randomUUID(),
       formatDate: (d: Date, _tz: string, f: string) => (f === "yyyy-MM-dd" ? "2026-11-25" : d.toISOString()),
     },
-    Session: { getScriptTimeZone: () => "America/Sao_Paulo", getActiveUser: () => ({ getEmail: () => "" }) },
-    LockService: { getDocumentLock: () => ({ tryLock: () => true, releaseLock: () => {} }), getUserLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
+    Session: { getScriptTimeZone: () => "America/Sao_Paulo", getActiveUser: () => ({ getEmail: () => "" }), getEffectiveUser: () => ({ getEmail: () => "pessoa@exemplo.invalid" }) },
+    LockService: { getScriptLock: () => trava("script"), getDocumentLock: () => trava("documento"), getUserLock: () => trava("usuario") },
+    UrlFetchApp: {
+      fetch: (url: string) => {
+        buscas.push(url);
+        const r = (op.web ?? {})[url];
+        if (!r) throw new Error("Endereço indisponível: " + url);
+        return { getResponseCode: () => r.codigo, getContentText: () => r.texto };
+      },
+    },
+    MailApp: { sendEmail: (m: { to: string; subject: string; body: string }) => emails.push(m) },
     ScriptApp: {
       getService: () => ({ getUrl: () => null }),
       getProjectTriggers: () => gatilhos.map((t) => ({ getHandlerFunction: () => t.f, _t: t })),
@@ -118,6 +135,7 @@ export function ambiente(opcoes: Opcoes | string = {}) {
     DocumentApp: { openById: () => ({ getBody: () => ({ getText: () => (ocrs ? ocrs.shift() ?? "" : (op.ocr as string) ?? "") }) }) },
     Gmail: {
       Users: {
+        Labels: { list: () => ({ labels: [] }) },
         Messages: {
           list: (_: string, o: { q: string }) => { consultasGmail.push(o.q); return { messages: (op.gmail ?? []).map((m) => ({ id: m.id })) }; },
           get: (_: string, id: string) => {
@@ -149,7 +167,7 @@ export function ambiente(opcoes: Opcoes | string = {}) {
   const ctx = vm.createContext(g);
   vm.runInContext(gerarCodigo(), ctx);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- funções do Apps Script sem tipos
-  return { ctx: ctx as unknown as Record<string, (...a: unknown[]) => any>, compras, abas, outra, gatilhos, consultasGmail, docProps };
+  return { ctx: ctx as unknown as Record<string, (...a: unknown[]) => any>, compras, abas, outra, gatilhos, consultasGmail, docProps, travas, buscas, emails };
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- idem

@@ -72,11 +72,21 @@
       .miniaturas { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
       .miniaturas img { width: 64px; height: 84px; object-fit: cover; border-radius: 8px; border: 1px solid var(--borda); }
       details summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+      .contador { display: inline-block; min-width: 1.6em; padding: 0 6px; margin-left: 6px; border-radius: 999px; background: #fde047; color: #0f172a; font-size: .85rem; text-align: center; vertical-align: middle; }
+      .filtros { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+      .filtros button { border: 1px solid var(--borda); background: #fff; color: var(--texto); border-radius: 999px; padding: 8px 12px; font-size: .95rem; }
+      .filtros button[aria-pressed="true"] { background: var(--azul); border-color: var(--azul); color: #fff; }
+      .teste li { list-style: none; padding: 6px 0; border-bottom: 1px solid #e2e8f0; }
+      .teste { padding: 0; margin: 8px 0; }
+      #leitor { position: fixed; inset: 0; background: #000; z-index: 20; display: flex; flex-direction: column; }
+      #leitor video { flex: 1; width: 100%; object-fit: cover; }
+      #leitor .rodape { padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: #0f172a; color: #fff; }
+      #leitor .mira { position: absolute; left: 10%; right: 10%; top: 35%; height: 30%; border: 3px solid #fde047; border-radius: 12px; pointer-events: none; }
     </style>
   </head>
   <body>
     <header>
-      <h1 onclick="mostrarPrincipal()">🧾 Compras Express</h1>
+      <h1 onclick="mostrarPrincipal()">🧾 Compras Express<span id="contador" class="contador oculto" title="Linhas esperando conferência"></span></h1>
       <nav id="menu" class="oculto" aria-label="Menu">
         <button onclick="mostrarResumo()">📊 Resumo</button>
         <button onclick="mostrarHistorico()">🕘 Histórico</button>
@@ -125,6 +135,8 @@
           <p class="suave">Foto da nota, print, PDF ou XML. Pode mandar vários de uma vez.</p>
           <button class="botao" onclick="$('in-camera').click()">📷 Tirar foto</button>
           <button class="botao sec" onclick="$('in-arquivos').click()">📁 Escolher arquivos</button>
+          <button class="botao sec" id="bt-ao-vivo" onclick="abrirLeitor()">🔍 Ler código de barras ao vivo</button>
+          <div id="codigo-lido" class="msg info oculto"></div>
           <label class="marcar"><input type="checkbox" id="juntar" onchange="desenharBandeja()" /> As próximas fotos são da MESMA nota (nota comprida)</label>
           <input id="in-camera" type="file" accept="image/*" capture="environment" class="oculto" onchange="receber(this)" />
           <input id="in-arquivos" type="file" multiple accept="image/*,application/pdf,.pdf,.xml,text/xml,application/xml" class="oculto" onchange="receber(this)" />
@@ -170,9 +182,24 @@
           <p class="suave">Sem marcador: só anexos XML dos últimos 30 dias. Com marcador: XML e PDF dos e-mails com esse marcador.</p>
           <label class="marcar"><input type="checkbox" id="au-pasta" /> Ler a pasta “Notas a lançar” do meu Google Drive</label>
           <p class="suave" id="au-pasta-link"></p>
+          <label class="marcar"><input type="checkbox" id="au-email" /> Me avisar por e-mail quando houver notas novas para conferir</label>
+          <p class="suave">O e-mail vai só para você e só diz quantas linhas há. Nunca leva o conteúdo das notas.</p>
+          <h3>Cupom fiscal (experimental)</h3>
+          <label class="marcar"><input type="checkbox" id="au-sefaz" /> Buscar os itens do cupom no site da Sefaz pelo QR Code</label>
+          <p class="suave">Só abre sites oficiais (.gov.br). Os itens só entram se conferirem com o total; senão, aparece um aviso.</p>
           <button class="botao" onclick="salvarAutomacao()">Salvar</button>
           <button class="botao sec" id="bt-buscar" onclick="buscarAgora()">Buscar agora</button>
           <div id="au-ultima"></div>
+        </div>
+        <div class="cartao">
+          <h2>Está tudo funcionando?</h2>
+          <p class="suave">Confere cada parte do app sem mexer nas suas compras.</p>
+          <button class="botao" id="bt-testar" onclick="testarTudo()">Testar tudo</button>
+          <ul class="teste" id="teste-lista"></ul>
+          <button class="botao sec" onclick="copiarRelatorio()">Copiar relatório para suporte</button>
+          <p class="suave">O relatório não leva nomes, números das notas nem e-mails.</p>
+          <p class="suave" id="aj-versao"></p>
+          <button class="botao sec" id="bt-versao" onclick="verificarVersao()">Procurar atualização</button>
         </div>
         <div class="cartao">
           <h2>Planilha</h2>
@@ -182,12 +209,21 @@
         </div>
       </section>
     </main>
+    <div id="leitor" class="oculto" role="dialog" aria-label="Leitor de código">
+      <video id="leitor-video" playsinline muted></video>
+      <div class="mira" aria-hidden="true"></div>
+      <div class="rodape">
+        <p id="leitor-msg">Aponte para o código de barras ou o QR Code da nota.</p>
+        <button class="botao sec" onclick="fecharLeitor()">Fechar</button>
+      </div>
+    </div>
     <div class="barra oculto" id="barra">
       <button class="botao verde" id="bt-lancar" onclick="lancar()">Lançar na planilha</button>
     </div>
 
     <script>
       var estado = null, pendentes = [], cabecalho = null, ocupado = false, bandeja = [];
+      var filtro = "todos", codigoPendente = null, ultimoTeste = null, errosRecentes = [];
       var ROTULOS = {};
       var CAMPOS_NOTA = ["data", "fornecedor", "cnpj", "numero", "total_nota"];
       var CAMPOS_ITEM = ["descricao", "quantidade", "unidade", "unitario", "total_item", "categoria"];
@@ -211,10 +247,21 @@
         d.className = "msg " + (tipo || "ok");
         d.textContent = texto;
         $("avisos").prepend(d);
+        while ($("avisos").children.length > 3) $("avisos").lastChild.remove();
         setTimeout(function () { d.remove(); }, 9000);
         window.scrollTo({ top: 0, behavior: "smooth" });
       }
-      function erro(e) { aviso((e && e.message) || String(e), "erro"); }
+      // Para o relatório de suporte: sem nomes, números de nota nem e-mails.
+      function redigir(t) {
+        return String(t || "").replace(/[“"«][^”"»]{0,200}[”"»]/g, "“…”").replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "(e-mail)")
+          .replace(/\d[\d.\/\-\s]{6,}\d/g, "(número)").slice(0, 300);
+      }
+      function erro(e) {
+        var m = (e && e.message) || String(e);
+        errosRecentes.push(new Date().toISOString().slice(0, 16) + " " + redigir(m));
+        errosRecentes = errosRecentes.slice(-10);
+        aviso(m, "erro");
+      }
       function telas(qual) {
         TELAS.forEach(function (t) { $(t).classList.toggle("oculto", t !== qual); });
         var pronto = !!(estado && estado.configurado);
@@ -521,8 +568,10 @@
             if (ehImagem(a)) {
               linha.lastChild.textContent = "🔎 procurando código de barras…";
               var p = await prepararImagem(a);
-              pacote = { nome: nome.replace(/\.(png|webp|jpe?g|gif|bmp)$/i, "") + ".jpg", mime: p.mime, base64: p.base64, codigo: p.codigo };
-              linha.lastChild.textContent = p.codigo ? "✅ código lido; enviando…" : "⏳ lendo o texto…";
+              var codigo = p.codigo || codigoPendente;
+              if (codigoPendente) limparCodigo();
+              pacote = { nome: nome.replace(/\.(png|webp|jpe?g|gif|bmp)$/i, "") + ".jpg", mime: p.mime, base64: p.base64, codigo: codigo };
+              linha.lastChild.textContent = codigo ? "✅ código lido; enviando…" : "⏳ lendo o texto…";
             } else {
               pacote = { nome: nome, mime: a.type, base64: await lerBase64(a) };
             }
@@ -599,11 +648,15 @@
         if (!pendentes.length) html = "<div class='cartao suave'>Nada para revisar. Envie notas acima.</div>";
         else {
           var verdes = pendentes.filter(function (l) { return l.cor === "verde" && !l.aprovada; }).length;
+          var conta = function (c) { return pendentes.filter(function (l) { return l.cor === c; }).length; };
+          var chip = function (v, t) { return "<button aria-pressed='" + (filtro === v) + "' onclick=\"filtrar('" + v + "')\">" + t + "</button>"; };
           html += "<div class='cartao'><h2>Revisar (" + pendentes.length + " linha(s))</h2><p class='suave'>🟢 pode lançar · 🟡 confira os campos destacados · 🔴 tem erro</p>" +
+            "<div class='filtros' role='group' aria-label='Mostrar'>" + chip("todos", "Todas") + chip("amarelo", "🟡 " + conta("amarelo")) + chip("vermelho", "🔴 " + conta("vermelho")) + chip("verde", "🟢 " + conta("verde")) + "</div>" +
             (verdes ? "<button class='botao sec' onclick='aprovarVerdes()'>Marcar as " + verdes + " verdes como conferidas</button>" : "") + "</div>";
         }
         ordem.forEach(function (id) {
           var ls = grupos[id], l0 = ls[0];
+          if (filtro !== "todos" && !ls.some(function (l) { return l.cor === filtro; })) return;
           html += "<div class='cartao'><h2>📄 " + esc(l0.arquivo) + "</h2>";
           if (l0.duplicata) html += "<div class='msg erro'>⚠️ " + esc(l0.duplicata) + "</div>";
           html += "<div class='grade'>" + CAMPOS_NOTA.filter(visivel).map(function (c) { return campoInput(l0, c, l0.problemas); }).join("") + "</div>";
@@ -623,12 +676,16 @@
           html += "<button class='botao sec' onclick=\"descartar('" + id + "')\">Tirar este arquivo da revisão</button></div>";
         });
         $("revisao").innerHTML = html;
+        var faltam = pendentes.filter(function (l) { return !l.aprovada; }).length;
+        $("contador").textContent = faltam;
+        $("contador").classList.toggle("oculto", !faltam);
         var n = pendentes.filter(function (l) { return l.aprovada; }).length;
         $("bt-lancar").textContent = n ? "Lançar " + n + " linha(s) na planilha" : "Marque as linhas conferidas";
         $("bt-lancar").disabled = !n;
         $("barra").classList.toggle("oculto", !pendentes.length || $("tela-principal").classList.contains("oculto"));
       }
       function atualizar(p) { pendentes = p; desenhar(); }
+      function filtrar(v) { filtro = v; desenhar(); }
       function editar(id, campo, valor) { chamar("ceEditar", id, campo, valor).then(atualizar).catch(erro); }
       function aprovar(id, sim) { chamar("ceAprovar", id, sim, false).then(atualizar).catch(function (e) { erro(e); carregarRevisao(); }); }
       function forcar(id) {
@@ -709,6 +766,10 @@
         $("au-gmail").checked = !!a.gmail;
         $("au-marcador").value = a.marcador || "";
         $("au-pasta").checked = !!a.pasta;
+        $("au-email").checked = !!a.avisarEmail;
+        $("au-sefaz").checked = !!estado.sefaz;
+        $("aj-versao").textContent = "Versão do app: " + estado.versao;
+        desenharTeste();
         $("au-pasta-link").innerHTML = a.pastaId ? "Coloque as notas nesta pasta: <a href='https://drive.google.com/drive/folders/" + esc(a.pastaId) + "' target='_blank' rel='noopener'>Notas a lançar</a>" : "";
         $("aj-planilha").textContent = "Planilha: " + estado.planilha + " · aba “" + estado.config.aba + "”";
         desenharUltima(estado.ultimaImportacao);
@@ -723,7 +784,7 @@
             (u.detalhes && u.detalhes.length ? "<ul class='probs'>" + u.detalhes.map(function (d) { return "<li>" + esc(d) + "</li>"; }).join("") + "</ul>" : "") + "</div>";
       }
       function salvarAutomacao() {
-        chamar("ceSalvarAutomacao", { gmail: $("au-gmail").checked, marcador: $("au-marcador").value, pasta: $("au-pasta").checked })
+        chamar("ceSalvarAutomacao", { gmail: $("au-gmail").checked, marcador: $("au-marcador").value, pasta: $("au-pasta").checked, avisarEmail: $("au-email").checked, sefaz: $("au-sefaz").checked })
           .then(function (e) { aplicarEstado(e); aviso("Ajustes salvos."); mostrarAjustes(); })
           .catch(erro);
       }
@@ -737,6 +798,121 @@
           $("bt-buscar").disabled = false;
           $("bt-buscar").textContent = "Buscar agora";
         });
+      }
+
+      // ------------------------------------------------ testar tudo, relatório e atualização
+      function desenharTeste() {
+        if (!ultimoTeste) return ($("teste-lista").innerHTML = "");
+        $("teste-lista").innerHTML = ultimoTeste.itens.map(function (i) {
+          return "<li>" + (i.ok === null ? "⚪" : i.ok ? "✅" : "⚠️") + " <b>" + esc(i.nome) + "</b>" + (i.detalhe ? "<br><span class='suave'>" + esc(i.detalhe) + "</span>" : "") + "</li>";
+        }).join("");
+      }
+      function testarTudo() {
+        $("bt-testar").disabled = true;
+        $("bt-testar").textContent = "Testando… (até 1 minuto)";
+        chamar("ceTestarTudo").then(function (r) {
+          ultimoTeste = r;
+          desenharTeste();
+          var falhas = r.itens.filter(function (i) { return i.ok === false; }).length;
+          aviso(falhas ? falhas + " item(ns) precisam de atenção. Veja abaixo." : "Tudo funcionando!", falhas ? "atencao" : "ok");
+        }).catch(erro).then(function () {
+          $("bt-testar").disabled = false;
+          $("bt-testar").textContent = "Testar tudo";
+        });
+      }
+      function copiarRelatorio() {
+        var linhas = ["Compras Express " + ((estado && estado.versao) || "?"), "Navegador: " + navigator.userAgent.slice(0, 160)];
+        if (estado) linhas.push("Configurado: " + (estado.configurado ? "sim" : "não") + " · link único: " + (estado.linkUnico ? "sim" : "não") +
+          " · Drive API: " + (estado.diagnostico && estado.diagnostico.driveApi ? "sim" : "não") + " · Gmail API: " + (estado.diagnostico && estado.diagnostico.gmailApi ? "sim" : "não"));
+        if (ultimoTeste) ultimoTeste.itens.forEach(function (i) { linhas.push((i.ok === null ? "-" : i.ok ? "OK" : "FALHA") + " " + i.nome + (i.detalhe ? ": " + i.detalhe : "")); });
+        else linhas.push("(Toque em Testar tudo antes de copiar, para um relatório mais completo.)");
+        if (errosRecentes.length) linhas.push("Erros recentes:", errosRecentes.join("\n"));
+        var texto = linhas.join("\n");
+        var feito = function () { aviso("Relatório copiado. Cole na mensagem para o suporte."); };
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(texto).then(feito, function () { mostrarParaCopiar(texto); });
+        else mostrarParaCopiar(texto);
+      }
+      function mostrarParaCopiar(texto) {
+        var t = document.createElement("textarea");
+        t.value = texto; t.rows = 8; t.style.width = "100%"; t.readOnly = true;
+        $("teste-lista").after(t);
+        t.select();
+        aviso("Selecione o texto abaixo e copie.", "info");
+      }
+      function verificarVersao() {
+        $("bt-versao").disabled = true;
+        chamar("ceVerificarVersao").then(function (v) {
+          aviso(v.haNova ? "Há uma versão nova (" + v.nova + "). Peça a quem instalou para atualizar (guia: “Atualizar para uma versão nova”)." : "Você já está na versão mais nova (" + v.atual + ").", v.haNova ? "atencao" : "ok");
+        }).catch(erro).then(function () { $("bt-versao").disabled = false; });
+      }
+
+      // ------------------------------------------------ leitor de código ao vivo
+      var fluxo = null, lendoAoVivo = false;
+      try { if (localStorage.getItem("ce-sem-camera-ao-vivo") === "1") $("bt-ao-vivo").classList.add("oculto"); } catch (e) { /* sem armazenamento */ }
+      function numeroDaChave(c) {
+        var d = String(c).match(/\d{44}/);
+        return d ? String(Number(d[0].slice(25, 34))) : null;
+      }
+      async function abrirLeitor() {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return semAoVivo();
+        try {
+          fluxo = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1920 } }, audio: false });
+        } catch (e) {
+          return semAoVivo();
+        }
+        var v = $("leitor-video");
+        v.srcObject = fluxo;
+        await v.play().catch(function () {});
+        $("leitor").classList.remove("oculto");
+        lendoAoVivo = true;
+        procurarAoVivo();
+      }
+      function semAoVivo() {
+        try { localStorage.setItem("ce-sem-camera-ao-vivo", "1"); } catch (e) { /* sem armazenamento */ }
+        $("bt-ao-vivo").classList.add("oculto");
+        aviso("Aqui o celular não deixou abrir a câmera ao vivo. Use 📷 Tirar foto: o código é lido da foto do mesmo jeito.", "atencao");
+      }
+      function fecharLeitor() {
+        lendoAoVivo = false;
+        if (fluxo) fluxo.getTracks().forEach(function (t) { t.stop(); });
+        fluxo = null;
+        $("leitor").classList.add("oculto");
+      }
+      async function procurarAoVivo() {
+        var v = $("leitor-video"), c = document.createElement("canvas");
+        while (lendoAoVivo) {
+          if (v.videoWidth) {
+            c.width = v.videoWidth; c.height = v.videoHeight;
+            c.getContext("2d").drawImage(v, 0, 0);
+            var img = new Image();
+            img.src = c.toDataURL("image/jpeg", 0.8);
+            await new Promise(function (ok) { img.onload = ok; img.onerror = ok; });
+            var achado = await lerCodigo(img);
+            if (achado && numeroDaChave(String(achado).replace(/\s/g, ""))) {
+              fecharLeitor();
+              return guardarCodigo(achado);
+            }
+          }
+          await new Promise(function (ok) { setTimeout(ok, 500); });
+        }
+      }
+      function guardarCodigo(c) {
+        codigoPendente = c;
+        var n = numeroDaChave(String(c).replace(/\s/g, ""));
+        $("codigo-lido").classList.remove("oculto");
+        $("codigo-lido").innerHTML = "✅ Código lido: nota nº <b>" + esc(n) + "</b>.<br>Agora tire a foto da nota para ler os itens, ou envie só o código." +
+          "<div class='lado'><button class='botao' onclick=\"$('in-camera').click()\">📷 Foto da nota</button><button class='botao sec' onclick='enviarSoCodigo()'>Enviar só o código</button></div>" +
+          "<button class='botao sec' onclick='limparCodigo()'>Cancelar</button>";
+      }
+      function limparCodigo() { codigoPendente = null; $("codigo-lido").classList.add("oculto"); }
+      async function enviarSoCodigo() {
+        if (!codigoPendente) return;
+        var c = codigoPendente;
+        limparCodigo();
+        $("progresso").innerHTML = "";
+        var linha = linhaProgresso("Código da nota nº " + numeroDaChave(String(c).replace(/\s/g, "")));
+        await mandar({ nome: "codigo-" + Date.now(), codigo: c }, linha);
+        carregarRevisao();
       }
 
       iniciar();

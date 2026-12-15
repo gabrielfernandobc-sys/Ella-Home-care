@@ -1,14 +1,21 @@
 # 🧾 Compras Express
 
 Lance notas fiscais e prints de compras na **mesma planilha de controle de sempre** em minutos, e não em horas.
+O app lê a nota, mostra tudo para você **conferir e aprovar** e só então acrescenta as linhas na sua planilha do Google,
+**sem apagar nem mudar nada do que já está lá**.
 
-Você arrasta as notas (PDF, foto, XML ou print). O app lê os dados e mostra tudo numa tabela para você **conferir e aprovar**. Depois, com um clique, ele acrescenta as linhas no fim da sua planilha do Google, **sem apagar nem mudar nada do que já está lá**.
+## Escolha a versão
 
-> O app roda **só no seu computador**: ele não fica na internet e não precisa de servidor.
+| | 📱 **Celular (recomendada)** | 💻 Computador (avançada) |
+|---|---|---|
+| Onde roda | dentro da sua conta Google | no seu computador (servidor local) |
+| Custo | **zero** | o Google é grátis; a leitura por IA é paga |
+| Instalação | uns 10 minutos, ou só abrir um link (modo "link único") | Node.js, projeto no Google Cloud e chave da IA |
+| Lê | XML, código de barras/QR Code, fotos, prints e PDFs (leitor de texto grátis do Google) | o mesmo, com IA (melhor em fotos ruins) |
+| Extras | busca no Gmail e no Drive, resumo do mês, alerta de preço, funciona sem internet | relatórios, exportação .xlsx, comprovantes no Drive |
 
-> 📱 **Quer usar no celular, de graça e sem instalar nada no computador?** Use a
-> [versão gratuita para celular](apps-script/LEIAME.md): funciona dentro da própria planilha do Google, sem servidor,
-> sem Google Cloud e sem chave de IA. É a forma mais simples.
+👉 **Para a maioria das pessoas: [versão para celular](apps-script/LEIAME.md).**
+O restante desta página é sobre a versão de computador.
 
 ---
 

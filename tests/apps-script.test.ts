@@ -170,3 +170,60 @@ describe("código de barras, QR Code, preço e resumo", () => {
   });
 });
 
+describe("melhorias: histórico da planilha, Sefaz, itens e relatório de erro", () => {
+  it("itens: tamanho (M, L) continua no nome e a unidade entre quantidade e preço é lida", () => {
+    const t = L.ceLerTexto("LUVA PROCEDIMENTO M 1 CX 39,90 39,90\nDIPIRONA 500MG 2 CX 4,50 9,00\nSORO 0,9% 500ML UN 30 3,10 93,00");
+    expect(t.itens.map((i: { descricao: string; unidade: string }) => [i.descricao, i.unidade])).toEqual([
+      ["LUVA PROCEDIMENTO M", "CX"],
+      ["DIPIRONA 500MG", "CX"],
+      ["SORO 0,9% 500ML", "UN"],
+    ]);
+    // Texto qualquer entre a quantidade e o preço não é aceito como item.
+    expect(L.ceLerTexto("Item 2 desconto 4,50 9,00").itens).toHaveLength(0);
+  });
+
+  it("fornecedor pelo CNPJ e categoria pela descrição, só com correspondência exata", () => {
+    const idx = L.ceIndiceDaPlanilha([
+      { cnpj: "33.444.555/0001-81", fornecedor: "Papelaria Gama Ltda", descricao: "Caneta azul", categoria: "escritório", unitario: "3,00" },
+      { cnpj: "11.111.111/1111-11", fornecedor: "CNPJ inválido Ltda", descricao: "x" },
+    ]);
+    expect(idx.fornecedores).toEqual({ "33444555000181": "Papelaria Gama Ltda" });
+    const linhas = [{ cnpj: "33.444.555/0001-81", fornecedor: "PAPELARIA GAMA DEMONSTRACAO ME", descricao: "Caneta azul", categoria: null, unitario: 3, total_item: 6 }];
+    const doc = { incertos: ["fornecedor"] };
+    const notas = L.ceAplicarHistorico(linhas, doc, idx);
+    expect(linhas[0].fornecedor).toBe("Papelaria Gama Ltda");
+    expect(linhas[0].categoria).toBe("escritório");
+    expect(linhas[0]).toMatchObject({ unitario: 3, total_item: 6 });
+    expect(doc.incertos).toEqual([]);
+    expect(notas[0]).toMatch(/pelo CNPJ/);
+    const outra = [{ cnpj: "22.333.444/0001-81", fornecedor: "Outra Ltda", descricao: "Caneta azul escura" }];
+    L.ceAplicarHistorico(outra, { incertos: ["fornecedor"] }, idx);
+    expect(outra[0]).toMatchObject({ fornecedor: "Outra Ltda" });
+    expect((outra[0] as { categoria?: string }).categoria).toBeUndefined();
+  });
+
+  it("página da Sefaz vira itens que conferem; só abre site .gov.br", () => {
+    const html = `<div class="txtTopo">Mercado Exemplo Ltda</div><table id="tabResult">
+      <tr><td><span class="txtTit">DIPIRONA 500MG</span><span class="RCod">(Código: 7891)</span><br>
+      <span class="Rqtd"><strong>Qtde.:</strong>2</span><span class="RUN"><strong>UN: </strong>CX</span>
+      <span class="RvlUnit"><strong>Vl. Unit.:</strong>&nbsp;4,50</span></td><td><span class="valor">9,00</span></td></tr>
+      <tr><td><span class="txtTit">LUVA PROCEDIMENTO M</span><span class="RCod">(Código: 55)</span><br>
+      <span class="Rqtd"><strong>Qtde.:</strong>1</span><span class="RUN"><strong>UN: </strong>CX</span>
+      <span class="RvlUnit"><strong>Vl. Unit.:</strong>&nbsp;39,90</span></td><td><span class="valor">39,90</span></td></tr>
+      </table><div>Valor a pagar R$: 48,90</div><script>var x = "1 2,00 2,00";</script>`;
+    const d = L.ceLerTexto(L.ceTextoDaSefaz(html));
+    expect(d.itens.map((i: { descricao: string; total: number }) => [i.descricao, i.total])).toEqual([["DIPIRONA 500MG", 9], ["LUVA PROCEDIMENTO M", 39.9]]);
+    expect(d.total).toBe(48.9);
+    expect(L.ceUrlSefazPermitida("https://www.sefaz.exemplo.gov.br/nfce/qrcode?p=1")).toBe(true);
+    expect(L.ceUrlSefazPermitida("https://exemplo.invalid/gov.br")).toBe(false);
+    expect(L.ceUrlSefazPermitida("https://gov.br.exemplo.invalid/")).toBe(false);
+    expect(L.ceUrlSefazPermitida("javascript:alert(1)")).toBe(false);
+  });
+
+  it("relatório de erro não leva nomes, números nem e-mails", () => {
+    const r = L.ceRedigir("Repetida: na revisão (“nome da paciente.jpg”) CPF 123.456.789-00, chave 3526 1111 2222, contato pessoa@exemplo.invalid");
+    expect(r).not.toMatch(/paciente|123\.456|3526|@/);
+    expect(r).toMatch(/Repetida/);
+  });
+});
+

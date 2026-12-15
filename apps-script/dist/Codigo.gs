@@ -382,27 +382,34 @@ function ceLerTexto(textoBruto) {
 
   // Itens: linhas que terminam com quantidade, unitário e total, e que CONFEREM (qtd × unit = total).
   var itens = [];
+  // Unidades sem ambiguidade. "M", "L", "G" e "ML" ficam de fora: podem ser tamanho ou dose e fazem parte do nome.
+  var UNID = /^(UN|UND|UNID|CX|PCT|PC|FR|FRS|GL|KG|AMP|TB|SC|RL|RS)$/i;
   for (var t = 0; t < linhas.length; t++) {
     var linha = linhas[t].replace(/R\$\s*/g, "");
-    var ns = linha.match(CE_NUMERO_RE);
-    if (!ns || ns.length < 3) continue;
-    var tot = ceNumero(ns[ns.length - 1]);
-    var unit = ceNumero(ns[ns.length - 2]);
-    var qtd = ceNumero(ns[ns.length - 3]);
+    var achados = [], mm;
+    var reN = new RegExp(CE_NUMERO_RE.source, "g");
+    while ((mm = reN.exec(linha))) achados.push({ texto: mm[0], ini: mm.index, fim: mm.index + mm[0].length });
+    if (achados.length < 3) continue;
+    var nTot = achados[achados.length - 1], nUnit = achados[achados.length - 2], nQtd = achados[achados.length - 3];
+    var tot = ceNumero(nTot.texto);
+    var unit = ceNumero(nUnit.texto);
+    var qtd = ceNumero(nQtd.texto);
     if (tot === null || unit === null || qtd === null || qtd <= 0 || tot <= 0) continue;
     if (Math.abs(qtd * unit - tot) > Math.max(0.02, tot * 0.005)) continue;
-    var pos = linha.lastIndexOf(ns[ns.length - 3]);
-    var desc = linha
-      .slice(0, pos)
-      .replace(/\b(UN|UND|CX|PCT|FR|GL|KG|L|RS|PC|M)\b\s*$/i, function (u) {
-        return " " + u;
-      })
-      .trim();
+    // Entre a quantidade e o unitário só pode haver uma unidade (ex.: "2 CX 4,50 9,00").
+    var entre = linha.slice(nQtd.fim, nUnit.ini).trim();
     var un = null;
-    var mu = desc.match(/\s(UN|UND|CX|PCT|FR|GL|KG|L|RS|PC|M)$/i);
-    if (mu) {
-      un = mu[1].toUpperCase();
-      desc = desc.slice(0, mu.index).trim();
+    if (entre) {
+      if (!UNID.test(entre)) continue;
+      un = entre.toUpperCase();
+    }
+    var desc = linha.slice(0, nQtd.ini).trim();
+    if (!un) {
+      var mu = desc.match(/\s(\S+)$/);
+      if (mu && UNID.test(mu[1])) {
+        un = mu[1].toUpperCase();
+        desc = desc.slice(0, mu.index).trim();
+      }
     }
     desc = desc.replace(/^\d+\s+/, "").replace(/[|•·]+/g, " ").trim();
     if (desc.length < 3 || /total|subtotal|desconto|frete/i.test(desc)) continue;
@@ -830,14 +837,88 @@ function ceRegistrosDaGrade(valores, mapeamento) {
 
 /** Índice para achar duplicatas e preços de referência. Os preços só vêm da coluna "valor unitário". */
 function ceIndiceDaPlanilha(registros) {
-  var chaves = {}, precos = {};
+  var chaves = {}, precos = {}, fornecedores = {}, categorias = {};
   registros.forEach(function (r) {
     ceChavesDocumento(r).forEach(function (k) { chaves[k] = 1; });
     var d = ceNormalizar(r.descricao);
     var u = ceNumero(String(r.unitario === undefined ? "" : r.unitario).replace(/R\$\s*/i, ""));
     if (d && u !== null && u > 0) (precos[d] = precos[d] || []).push(u);
+    // Nome do fornecedor como já está escrito na planilha, pelo CNPJ (válido). Vale o mais recente.
+    var cnpj = ceDigitos(r.cnpj);
+    var nome = String(r.fornecedor || "").trim();
+    if (nome && ceCnpjValido(cnpj)) fornecedores[cnpj] = nome;
+    var cat = String(r.categoria || "").trim();
+    if (d && cat) categorias[d] = cat;
   });
-  return { chaves: chaves, precos: precos };
+  return { chaves: chaves, precos: precos, fornecedores: fornecedores, categorias: categorias };
+}
+
+/**
+ * Usa o que já está na planilha, só por correspondência EXATA:
+ * - fornecedor: pelo CNPJ (válido) — o nome fica igual ao que você já usa;
+ * - categoria: pela mesma descrição de produto.
+ * Devolve as notas (avisos informativos) do que foi trocado. Nunca mexe em número.
+ */
+function ceAplicarHistorico(linhas, doc, idx) {
+  var notas = [];
+  var p0 = linhas[0] || {};
+  var cnpj = ceDigitos(p0.cnpj);
+  var nome = ceCnpjValido(cnpj) ? (idx.fornecedores || {})[cnpj] : null;
+  if (nome) {
+    if (p0.fornecedor && ceNormalizar(p0.fornecedor) !== ceNormalizar(nome)) notas.push("fornecedor “" + p0.fornecedor + "” → “" + nome + "” (pelo CNPJ)");
+    linhas.forEach(function (l) { l.fornecedor = nome; });
+    doc.incertos = (doc.incertos || []).filter(function (c) { return c !== "fornecedor"; });
+  }
+  linhas.forEach(function (l) {
+    var cat = (idx.categorias || {})[ceNormalizar(l.descricao)];
+    if (cat && cat !== l.categoria) {
+      if (l.categoria) notas.push("categoria de “" + l.descricao + "” → “" + cat + "”");
+      l.categoria = cat;
+    }
+  });
+  return notas;
+}
+
+// ---------------------------------------------------------------- site da Sefaz (cupom NFC-e)
+
+/** Só endereços oficiais (https, terminando em .gov.br). Um QR Code qualquer não faz o app abrir outro site. */
+function ceUrlSefazPermitida(url) {
+  var m = String(url || "").match(/^https?:\/\/([^\/?#:]+)(?::\d+)?([\/?#]|$)/i);
+  return !!m && /(^|\.)gov\.br$/i.test(m[1]);
+}
+
+/** Página de consulta do cupom → texto com um item por linha, no formato que ceLerTexto entende. */
+function ceTextoDaSefaz(html) {
+  var t = String(html || "")
+    .replace(/\s+/g, " ")
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<\/(tr|div|p|li|h\d|table)>/gi, "\n")
+    .replace(/<\/t[dh]>/gi, " ")
+    .replace(/<[^>]+>/g, " ");
+  t = ceEntidades(t.replace(/&nbsp;/gi, " "))
+    .replace(/\(\s*C[óo]digo:?\s*[\w.-]+\s*\)/gi, " ")
+    .replace(/Qtde\.?:?/gi, " ")
+    .replace(/\bUN:\s*([A-Za-z]{1,4})\b/g, " $1 ")
+    .replace(/Vl\.?\s*Unit\.?:?/gi, " ")
+    .replace(/Vl\.?\s*Total:?/gi, " ")
+    .replace(/[ \t\u00a0]+/g, " ");
+  return t
+    .split("\n")
+    .map(function (l) { return l.trim(); })
+    .filter(Boolean)
+    .join("\n");
+}
+
+// ---------------------------------------------------------------- relatório de erro sem dados
+
+/** Tira do texto o que pode ser dado de nota ou pessoa: nomes entre aspas, números longos e e-mails. */
+function ceRedigir(texto) {
+  return String(texto || "")
+    .replace(/[“"«][^”"»]{0,200}[”"»]/g, "“…”")
+    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, "(e-mail)")
+    .replace(/\d[\d.\/\-\s]{6,}\d/g, "(número)")
+    .slice(0, 300);
 }
 
 /** Só AVISA quando o preço está bem acima do que costuma ser. Nunca muda valor. */
@@ -904,6 +985,7 @@ if (typeof module !== "undefined") {
     ceAnalisarAba: ceAnalisarAba, ceConfere: ceConfere, ceEstenderIntervalos: ceEstenderIntervalos, ceValorCelula: ceValorCelula, CE_CAMPOS: CE_CAMPOS,
     ceDadosDoCodigo: ceDadosDoCodigo, ceAplicarCodigo: ceAplicarCodigo, ceRegistrosDaGrade: ceRegistrosDaGrade,
     ceIndiceDaPlanilha: ceIndiceDaPlanilha, ceAlertaPreco: ceAlertaPreco, ceResumir: ceResumir,
+    ceAplicarHistorico: ceAplicarHistorico, ceUrlSefazPermitida: ceUrlSefazPermitida, ceTextoDaSefaz: ceTextoDaSefaz, ceRedigir: ceRedigir,
   };
 }
 
@@ -926,6 +1008,10 @@ var CE_COL_PEND = ["id", "lote", "arquivoId", "arquivo", "hash", "doc", "indice"
 var CE_COL_REG = ["lote", "quando", "usuario", "aba", "linha", "gravado", "chaves", "hash", "arquivo", "desfeito"];
 var CE_COL_IMP = ["origem", "id", "quando", "resultado"];
 var CE_CAMPOS_NOTA = ["data", "fornecedor", "cnpj", "numero", "chave", "total_nota"];
+/** Versão deste código. A mais nova fica no arquivo apps-script/VERSAO do repositório público do projeto. */
+var CE_VERSAO = "2026.12.2";
+var CE_URL_VERSAO = "https://raw.githubusercontent.com/gabrielfernandobc-sys/Ella-Home-care/main/apps-script/VERSAO";
+var CE_LINHAS_INDICE = 5000;
 
 // ---------------------------------------------------------------- entrada
 
@@ -1069,6 +1155,13 @@ function ceNovoLote_() {
   return "L-" + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMdd-HHmm") + "-" + Math.random().toString(36).slice(2, 6);
 }
 
+/** Trava única do app: protege também quando várias pessoas usam a mesma planilha (link único). */
+function ceTrava_() {
+  var t = LockService.getScriptLock();
+  if (!t.tryLock(30000)) throw new Error("Há outra operação em andamento. Aguarde alguns segundos e tente de novo.");
+  return t;
+}
+
 function ceTemDrive_() {
   return typeof Drive !== "undefined" && !!Drive.Files;
 }
@@ -1081,6 +1174,7 @@ function ceEstado() {
     campos: CE_CAMPOS,
     url: ScriptApp.getService().getUrl() || null,
     linkUnico: ceLinkUnico_(),
+    versao: CE_VERSAO,
     diagnostico: { driveApi: ceTemDrive_(), gmailApi: typeof Gmail !== "undefined", publicado: !!ScriptApp.getService().getUrl() },
     config: cfg,
     configurado: false,
@@ -1103,7 +1197,8 @@ function ceEstado() {
   var reg = ceLerTabela_(CE_ABA_REGISTRO, CE_COL_REG).filter(function (r) { return !r.desfeito; });
   base.pendentes = Math.max(0, ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND).getLastRow() - 1);
   base.ultimoLote = reg.length ? reg[reg.length - 1].lote : null;
-  base.automacao = cfg.automacao || { gmail: false, marcador: "", pasta: false };
+  base.automacao = cfg.automacao || { gmail: false, marcador: "", pasta: false, avisarEmail: false };
+  base.sefaz = !!cfg.sefaz;
   base.ultimaImportacao = ceJson_(PropertiesService.getUserProperties().getProperty("ce_ultima_importacao"), null);
   return base;
 }
@@ -1164,22 +1259,26 @@ function ceSalvarConfig(novo) {
 
 // ---------------------------------------------------------------- o que já está na planilha (com cache)
 
-function ceRegistrosPlanilha_(cfg) {
+/** Lê a aba (só leitura). Com "limite", só as últimas linhas: a planilha grande não deixa o app lento. */
+function ceRegistrosPlanilha_(cfg, limite) {
   var sh = cePlanilha_().getSheetByName(cfg.aba);
   if (!sh || sh.getLastRow() <= cfg.linhaCabecalho) return { registros: [], sh: sh };
-  var vals = sh.getRange(cfg.linhaCabecalho + 1, 1, sh.getLastRow() - cfg.linhaCabecalho, Math.max(sh.getLastColumn(), cfg.mapeamento.length)).getDisplayValues();
+  var inicio = cfg.linhaCabecalho + 1;
+  if (limite) inicio = Math.max(inicio, sh.getLastRow() - limite + 1);
+  var vals = sh.getRange(inicio, 1, sh.getLastRow() - inicio + 1, Math.max(sh.getLastColumn(), cfg.mapeamento.length)).getDisplayValues();
   return { registros: ceRegistrosDaGrade(vals, cfg.mapeamento), sh: sh };
 }
 
 /** Chaves de duplicata e preços de referência. Guardado por 10 min (muda sozinho quando a aba cresce). */
 function ceIndice_(cfg) {
   var sh = cePlanilha_().getSheetByName(cfg.aba);
-  if (!sh) return { chaves: {}, precos: {} };
+  var vazio = { chaves: {}, precos: {}, fornecedores: {}, categorias: {} };
+  if (!sh) return vazio;
   var cache = CacheService.getUserCache();
   var chave = "ce_idx_" + cePlanilha_().getId().slice(0, 20) + "_" + cfg.aba.slice(0, 40) + "_" + sh.getLastRow() + "_" + sh.getLastColumn();
   var guardado = cache ? cache.get(chave) : null;
-  if (guardado) return ceJson_(guardado, { chaves: {}, precos: {} });
-  var idx = ceIndiceDaPlanilha(ceRegistrosPlanilha_(cfg).registros);
+  if (guardado) return ceJson_(guardado, vazio);
+  var idx = ceIndiceDaPlanilha(ceRegistrosPlanilha_(cfg, CE_LINHAS_INDICE).registros);
   var texto = JSON.stringify(idx);
   if (cache && texto.length < 95000) cache.put(chave, texto, 600);
   return idx;
@@ -1254,31 +1353,34 @@ function ceAvisosPreco_(linhas, precos) {
 function ceProcessarConteudo_(nome, partes, codigo) {
   var cfg = ceConfig_();
   if (!cfg || !cfg.aba) return { ok: false, mensagem: "Configure a planilha primeiro." };
+  var dadosCodigo = codigo ? ceDadosDoCodigo(codigo) : null;
+  if (!partes.length && !dadosCodigo) return { ok: false, mensagem: "O código não é de uma nota fiscal. Tire uma foto da nota." };
   var todos = [];
   partes.forEach(function (p) { todos = todos.concat(p.bytes); });
-  var hash = ceHash_(todos);
-  var pend = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND);
-  var reg = ceLerTabela_(CE_ABA_REGISTRO, CE_COL_REG).filter(function (r) { return !r.desfeito; });
-  if (pend.some(function (p) { return p.hash === hash; })) return { ok: false, repetido: true, mensagem: "Este arquivo já está na revisão." };
-  var jaLancado = reg.filter(function (r) { return r.hash === hash; })[0];
-  if (jaLancado) return { ok: false, repetido: true, mensagem: "Este arquivo já foi lançado (lote " + jaLancado.lote + ")." };
+  // Só o código (sem foto): a "impressão digital" é a chave de acesso.
+  var hash = partes.length ? ceHash_(todos) : ceHash_(Utilities.newBlob("codigo:" + dadosCodigo.chave).getBytes());
+  var repetido = ceJaVisto_(hash);
+  if (repetido) return repetido;
 
   nome = String(nome || "arquivo").slice(0, 150);
   var ehXml = partes.length === 1 && (/\.xml$/i.test(nome) || /xml/.test(partes[0].mime || ""));
   var doc;
-  if (ehXml) {
+  if (!partes.length) {
+    doc = { origem: "codigo", fornecedor: null, cnpj: null, numero: null, data: null, chave: null, total: null, acrescimos: 0, desconto: 0, itens: [], incertos: [] };
+  } else if (ehXml) {
     doc = ceLerXml(Utilities.newBlob(partes[0].bytes).getDataAsString("UTF-8"));
   } else {
     var textos = partes.map(function (p, i) {
       return ceOcr_(Utilities.newBlob(p.bytes, p.mime || "image/jpeg", "parte-" + (i + 1)));
     });
     var texto = textos.join("\n");
-    if (texto.replace(/\s/g, "").length < 20 && !(codigo && ceDadosDoCodigo(codigo))) {
+    if (texto.replace(/\s/g, "").length < 20 && !dadosCodigo) {
       return { ok: false, mensagem: "Não consegui ler texto neste arquivo. Tire outra foto, mais nítida e de frente." };
     }
     doc = ceLerTexto(texto);
   }
-  if (codigo) doc = ceAplicarCodigo(doc, ceDadosDoCodigo(codigo));
+  if (dadosCodigo) doc = ceAplicarCodigo(doc, dadosCodigo);
+  if (dadosCodigo && cfg.sefaz && !ehXml) ceItensDaSefaz_(doc, codigo);
 
   var arquivoId = Utilities.getUuid();
   var linhas = ceLinhasDoDocumento(doc, { granularidade: cfg.granularidade || "item", arquivo: nome, lote: "revisao" });
@@ -1297,7 +1399,12 @@ function ceProcessarConteudo_(nome, partes, codigo) {
     });
   });
 
+  // O que já está na planilha: fornecedor pelo CNPJ e categoria pela mesma descrição (só correspondência exata).
   var idx = ceIndice_(cfg);
+  notas = notas.concat(ceAplicarHistorico(linhas, doc, idx));
+
+  var pend = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND);
+  var reg = ceLerTabela_(CE_ABA_REGISTRO, CE_COL_REG).filter(function (r) { return !r.desfeito; });
   var chaves = ceChavesDocumento(linhas[0]);
   var duplicata = ceAcharDuplicata_(chaves, idx.chaves, ceChavesInternas_(pend, reg, null));
   var probs = ceValidar(linhas, doc, { hoje: ceHoje_(), granularidade: cfg.granularidade || "item", mapeados: cfg.mapeamento.filter(Boolean) });
@@ -1306,12 +1413,67 @@ function ceProcessarConteudo_(nome, partes, codigo) {
   var docInfo = JSON.stringify({ chaves: chaves, acrescimos: doc.acrescimos, desconto: doc.desconto, incertos: doc.incertos, avisos: doc.avisos || [], origem: doc.origem });
   var novas = linhas.map(function (l, i) {
     var p = probs[i].concat(precos[i]);
-    if (notas.length) p.push({ nivel: "info", msg: "Corrigido pelo que você ensinou: " + notas.join(", ") + "." });
+    if (notas.length) p.push({ nivel: "info", msg: "Ajustado pelo que já está na planilha ou pelo que você ensinou: " + notas.join(", ") + "." });
     return [Utilities.getUuid(), "revisao", arquivoId, nome, hash, docInfo, i, JSON.stringify(l), JSON.stringify(p), ceCor(p, !!duplicata), duplicata || "", false, false, new Date()];
   });
-  sh.getRange(sh.getLastRow() + 1, 1, novas.length, CE_COL_PEND.length).setValues(novas);
-  var como = ehXml ? "XML lido" : codigo && doc.chave ? "Código lido" : "Texto reconhecido";
+  var trava = ceTrava_();
+  try {
+    // Confere de novo dentro da trava: dois envios do mesmo arquivo ao mesmo tempo não duplicam.
+    var deNovo = ceJaVisto_(hash);
+    if (deNovo) return deNovo;
+    sh.getRange(sh.getLastRow() + 1, 1, novas.length, CE_COL_PEND.length).setValues(novas);
+  } finally {
+    trava.releaseLock();
+  }
+  var como = ehXml ? "XML lido" : doc.sefaz ? "Itens do site da Sefaz" : dadosCodigo && doc.chave ? "Código lido" : "Texto reconhecido";
   return { ok: true, linhas: novas.length, mensagem: como + ": " + novas.length + " linha(s)" + (duplicata ? " — possível duplicata" : "") };
+}
+
+/** Já está na revisão ou já foi lançado? (idempotência por "impressão digital" do arquivo) */
+function ceJaVisto_(hash) {
+  var pend = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND);
+  if (pend.some(function (p) { return p.hash === hash; })) return { ok: false, repetido: true, mensagem: "Este arquivo já está na revisão." };
+  var reg = ceLerTabela_(CE_ABA_REGISTRO, CE_COL_REG).filter(function (r) { return !r.desfeito; });
+  var jaLancado = reg.filter(function (r) { return r.hash === hash; })[0];
+  if (jaLancado) return { ok: false, repetido: true, mensagem: "Este arquivo já foi lançado (lote " + jaLancado.lote + ")." };
+  return null;
+}
+
+/**
+ * Experimental (ligado em Ajustes): com o QR Code do cupom (NFC-e), busca os itens no site oficial da Sefaz.
+ * Só abre endereço .gov.br. Os itens só são usados se cada um conferir (qtd × unitário = total) e a soma bater
+ * com o total da nota. Se não der, fica o que foi lido e aparece um aviso.
+ */
+function ceItensDaSefaz_(doc, codigo) {
+  var k = ceDadosDaChave(doc.chave);
+  if (!k || k.modelo !== "65") return;
+  var url = String(codigo).trim();
+  doc.avisos = doc.avisos || [];
+  if (!ceUrlSefazPermitida(url)) return;
+  try {
+    var resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true, followRedirects: true });
+    if (resp.getResponseCode() !== 200) throw new Error("site indisponível");
+    var lido = ceLerTexto(ceTextoDaSefaz(resp.getContentText()));
+    var soma = lido.itens.reduce(function (a, i) { return a + i.total; }, 0);
+    var total = doc.total !== null && doc.total !== undefined ? doc.total : lido.total;
+    if (!lido.itens.length || total === null || total === undefined || Math.abs(soma - total) > 0.05) throw new Error("itens não conferem");
+    doc.itens = lido.itens;
+    if (doc.total === null || doc.total === undefined) {
+      doc.total = lido.total;
+      doc.incertos = (doc.incertos || []).concat(["total_nota"]);
+    }
+    if (!doc.fornecedor && lido.fornecedor) {
+      doc.fornecedor = lido.fornecedor;
+      doc.incertos = (doc.incertos || []).concat(["fornecedor"]);
+    }
+    if (!doc.data && lido.data) {
+      doc.data = lido.data;
+      doc.incertos = (doc.incertos || []).concat(["data"]);
+    }
+    doc.sefaz = true;
+  } catch (e) {
+    doc.avisos.push({ campo: "descricao", msg: "Não deu para usar os itens do site da Sefaz (" + (e && e.message ? e.message : "erro") + "). Confira os itens." });
+  }
 }
 
 /**
@@ -1321,10 +1483,11 @@ function ceProcessarConteudo_(nome, partes, codigo) {
  */
 function ceProcessar(arq) {
   try {
-    var partes = (arq.partes || [{ mime: arq.mime, base64: arq.base64 }]).map(function (p) {
+    var lista = arq.partes || (arq.base64 ? [{ mime: arq.mime, base64: arq.base64 }] : []);
+    var partes = lista.map(function (p) {
       return { mime: p.mime, bytes: Utilities.base64Decode(p.base64) };
     });
-    if (!partes.length || partes.length > 8) return { ok: false, mensagem: "Envie de 1 a 8 fotos por nota." };
+    if (partes.length > 8 || (!partes.length && !arq.codigo)) return { ok: false, mensagem: "Envie de 1 a 8 fotos por nota." };
     return ceProcessarConteudo_(arq.nome, partes, arq.codigo || null);
   } catch (e) {
     return { ok: false, mensagem: e && e.message ? e.message : "Erro ao ler este arquivo." };
@@ -1404,8 +1567,27 @@ function ceEditar(id, campo, valor) {
         ceAbaInterna_(CE_ABA_DEPARA, ["campo", "de", "para"]).appendRow([campo, ceNormalizar(antes), limpo]);
       }
     });
+  if (campo === "cnpj" && limpo) ceFornecedorPeloCnpj_(alvo.arquivoId);
   ceRevalidarArquivo_(alvo.arquivoId);
   return cePendentes();
+}
+
+/** Depois de corrigir o CNPJ: se ele já está na planilha, o fornecedor fica com o mesmo nome de lá. */
+function ceFornecedorPeloCnpj_(arquivoId) {
+  var cfg = ceConfig_();
+  var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
+  var linhas = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND).filter(function (p) { return p.arquivoId === arquivoId; });
+  var vals = linhas.map(function (p) { return ceJson_(p.valores, {}); });
+  var info = ceJson_(linhas[0].doc, {});
+  var idx = ceIndice_(cfg);
+  var nome = idx.fornecedores[ceDigitos(vals[0].cnpj)];
+  if (!nome) return;
+  linhas.forEach(function (p, i) {
+    vals[i].fornecedor = nome;
+    info.incertos = (info.incertos || []).filter(function (c) { return c !== "fornecedor"; });
+    sh.getRange(p._linha, CE_COL_PEND.indexOf("doc") + 1).setValue(JSON.stringify(info));
+    sh.getRange(p._linha, CE_COL_PEND.indexOf("valores") + 1).setValue(JSON.stringify(vals[i]));
+  });
 }
 
 function ceAprovar(id, aprovada, forcar) {
@@ -1440,8 +1622,7 @@ function ceDescartarArquivo(arquivoId) {
 // ---------------------------------------------------------------- lançar (só acrescenta) e desfazer
 
 function ceLancar() {
-  var trava = LockService.getDocumentLock() || LockService.getUserLock();
-  if (!trava.tryLock(20000)) throw new Error("Já há um lançamento em andamento. Aguarde.");
+  var trava = ceTrava_();
   try {
     var cfg = ceConfig_();
     var sh = cePlanilha_().getSheetByName(cfg.aba);
@@ -1523,8 +1704,7 @@ function ceLancar() {
 
 /** Remove da planilha SÓ as linhas do último lote, e só se ainda estão como foram gravadas. */
 function ceDesfazer() {
-  var trava = LockService.getDocumentLock() || LockService.getUserLock();
-  if (!trava.tryLock(20000)) throw new Error("Há outra operação em andamento. Aguarde.");
+  var trava = ceTrava_();
   try {
     var reg = ceLerTabela_(CE_ABA_REGISTRO, CE_COL_REG).filter(function (r) { return !r.desfeito; });
     if (!reg.length) return { removidas: 0, mensagem: "Não há lote para desfazer." };
@@ -1593,7 +1773,14 @@ var CE_TEMPO_MAX_MS = 4.5 * 60 * 1000;
 function ceSalvarAutomacao(op) {
   var cfg = ceConfig_();
   if (!cfg || !cfg.aba) throw new Error("Configure a planilha primeiro.");
-  var auto = { gmail: !!op.gmail, marcador: String(op.marcador || "").trim().slice(0, 60), pasta: !!op.pasta, pastaId: (cfg.automacao || {}).pastaId || null };
+  var auto = {
+    gmail: !!op.gmail,
+    marcador: String(op.marcador || "").trim().slice(0, 60),
+    pasta: !!op.pasta,
+    pastaId: (cfg.automacao || {}).pastaId || null,
+    avisarEmail: !!op.avisarEmail,
+  };
+  cfg.sefaz = !!op.sefaz;
   if (auto.pasta && !auto.pastaId) {
     var pasta = DriveApp.createFolder("Notas a lançar (Compras Express)");
     auto.pastaId = pasta.getId();
@@ -1625,7 +1812,18 @@ function ceAnexosGmail_(payload) {
 
 function ceImportarAutomatico() {
   try {
-    ceBuscarAgora();
+    var r = ceBuscarAgora();
+    var cfg = ceConfig_();
+    // Aviso por e-mail (opcional): só números, nunca o conteúdo das notas.
+    if (r.linhas > 0 && cfg.automacao && cfg.automacao.avisarEmail) {
+      var url = ScriptApp.getService().getUrl();
+      MailApp.sendEmail({
+        to: Session.getEffectiveUser().getEmail(),
+        subject: "Compras Express: " + r.linhas + " linha(s) esperando sua conferência",
+        body: "A busca automática encontrou " + r.lidos + " arquivo(s) e colocou " + r.linhas + " linha(s) na revisão.\n" +
+          "Nada foi lançado: abra o app para conferir." + (url ? "\n\n" + url : ""),
+      });
+    }
   } catch (e) {
     PropertiesService.getUserProperties().setProperty("ce_ultima_importacao", JSON.stringify({ quando: new Date().toISOString(), erro: e && e.message ? e.message : String(e) }));
   }
@@ -1698,3 +1896,92 @@ function ceBuscarAgora() {
   PropertiesService.getUserProperties().setProperty("ce_ultima_importacao", JSON.stringify(res));
   return res;
 }
+
+// ---------------------------------------------------------------- testar tudo e atualização
+
+/**
+ * Confere, um por um, tudo o que o app usa — sem mexer nas compras. A gravação é testada numa aba
+ * temporária, que é apagada no fim. Os erros vêm sem dados das notas (podem ser mandados para suporte).
+ */
+function ceTestarTudo() {
+  var itens = [];
+  var testar = function (nome, fn) {
+    try {
+      var r = fn();
+      itens.push({ nome: nome, ok: r && r.ok === null ? null : true, detalhe: (r && r.detalhe) || "" });
+    } catch (e) {
+      itens.push({ nome: nome, ok: false, detalhe: ceRedigir(e && e.message ? e.message : String(e)) });
+    }
+  };
+  var cfg = ceConfig_();
+  testar("Planilha de compras", function () {
+    var ss = cePlanilha_();
+    if (!cfg || !cfg.aba) throw new Error("Configure a planilha primeiro.");
+    var sh = ss.getSheetByName(cfg.aba);
+    if (!sh) throw new Error("A aba configurada não existe mais. Configure de novo.");
+    return { detalhe: "aba encontrada, " + Math.max(0, sh.getLastRow() - cfg.linhaCabecalho) + " linha(s)" };
+  });
+  testar("Gravar e apagar (numa aba de teste)", function () {
+    var ss = cePlanilha_();
+    var nome = "CE_Teste_" + Date.now();
+    var sh = ss.insertSheet(nome);
+    try {
+      sh.hideSheet();
+      sh.getRange(1, 1, 1, 2).setValues([["teste", 123.45]]);
+      var v = sh.getRange(1, 1, 1, 2).getValues()[0];
+      if (v[0] !== "teste" || v[1] !== 123.45) throw new Error("O valor gravado não voltou igual.");
+    } finally {
+      ss.deleteSheet(sh);
+    }
+    return { detalhe: "gravou, conferiu e apagou a aba de teste" };
+  });
+  testar("Ler fotos e PDFs (Drive)", function () {
+    var t = ceOcr_(Utilities.newBlob(Utilities.base64Decode(CE_IMAGEM_TESTE), "image/png", "teste.png"));
+    if (!/TESTE/i.test(t)) throw new Error("O leitor de texto não reconheceu a imagem de teste.");
+    return { detalhe: "leu a imagem de teste" };
+  });
+  testar("Gmail (só leitura)", function () {
+    if (typeof Gmail === "undefined") {
+      if (cfg && cfg.automacao && cfg.automacao.gmail) throw new Error("Falta ativar o serviço Gmail API.");
+      return { ok: null, detalhe: "não ativado (só precisa para a busca no Gmail)" };
+    }
+    Gmail.Users.Labels.list("me");
+    return { detalhe: "acesso de leitura funcionando" };
+  });
+  testar("Busca automática", function () {
+    var auto = (cfg && cfg.automacao) || {};
+    var n = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === "ceImportarAutomatico"; }).length;
+    if ((auto.gmail || auto.pasta) && !n) throw new Error("Está ligada, mas sem agendamento. Abra Ajustes e toque em Salvar.");
+    if (!auto.gmail && !auto.pasta) return { ok: null, detalhe: "desligada" };
+    return { detalhe: "agendada uma vez por dia" };
+  });
+  testar("Internet (Sefaz e atualizações)", function () {
+    var r = UrlFetchApp.fetch(CE_URL_VERSAO, { muteHttpExceptions: true });
+    if (r.getResponseCode() !== 200) throw new Error("Não consegui acessar a internet pelo app (código " + r.getResponseCode() + ").");
+    return { detalhe: "ok" };
+  });
+  testar("Link para o celular", function () {
+    var url = ScriptApp.getService().getUrl();
+    if (!url) throw new Error("O app ainda não foi publicado (Implantar → Nova implantação → App da Web).");
+    return { detalhe: "publicado" };
+  });
+  return { versao: CE_VERSAO, quando: new Date().toISOString(), itens: itens };
+}
+
+/** Procura versão nova no repositório público do projeto (só lê um número). */
+function ceVerificarVersao() {
+  var r = UrlFetchApp.fetch(CE_URL_VERSAO, { muteHttpExceptions: true });
+  if (r.getResponseCode() !== 200) throw new Error("Não consegui verificar agora. Tente mais tarde.");
+  var nova = String(r.getContentText()).trim();
+  if (!/^\d{4}\.\d{1,2}\.\d{1,3}$/.test(nova)) throw new Error("Resposta inesperada ao verificar a versão.");
+  var comparar = function (a, b) {
+    var x = a.split(".").map(Number), y = b.split(".").map(Number);
+    for (var i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+    return 0;
+  };
+  return { atual: CE_VERSAO, nova: nova, haNova: comparar(nova, CE_VERSAO) > 0 };
+}
+
+
+/** Imagem fictícia ("COMPRAS EXPRESS TESTE") usada só pelo botão "Testar tudo" para conferir o leitor de fotos. */
+var CE_IMAGEM_TESTE = "iVBORw0KGgoAAAANSUhEUgAAAmwAAABaCAYAAAAFKQq8AAAQAElEQVR4AeydB7gkRdWGqzEL6rqiYkAxiwEQc3j0LgYWcwbEACoiRgzoGtBdsxhQUAQxLGbEnDB7QRERAyIoZhRzRJSc/vv2by01Z073dNw7PfPtc2u7cviqu+rUOafObHKJ/gkBISAEhIAQEAJCQAhMNQKbBP0TAkJACAgBIdAaAVUgBIRAnwiIYOsTXdUtBISAEBACQkAICIEOEBDB1gGIqmIYCKiXQkAICAEhIASGioAItqHOnPotBISAEBACQkAILAcCy9KmCLZlgV2NCgEhIASEgBAQAkKgOgIi2KpjpZxCQAgIgWEgoF4KASEwcwiIYJu5KdWAhIAQEAJCQAgIgVlDQATbrM3oMMajXgoBISAEhIAQEAI1EBDBVgMsZRUCQkAICAEhIASmCYH56YsItvmZa41UCAgBISAEhIAQGCgCItgGOnHqthAQAsNAQL0UAkJACHSBgAi2LlBUHUJACAgBISAEhIAQ6BEBEWw9gjuMqtVLISAEhIAQEAJCYNoREME27TOk/gkBISAEhIAQGAIC6mOvCIhg6xVeVS4EhIAQEAJCQAgIgfYIiGBrj6FqEAJCYBgIqJdCQAgIgcEiIIJtsFOnjgsBISAEhIAQEALzgoAItmmaafVFCAgBISAEhIAQEAIOAiLYHFAUJQSEgBAQAkJgyAio77OHgAi22ZtTjUgICAEhIASEgBCYMQREsM3YhGo4QmAYCKiXQkAICAEhUAcBEWx10FJeISAEhIAQEAJCQAgsAwIi2ApAV7QQEAJCQAgIASEgBKYFARFs0zIT6ocQEAJCQAjMIgIakxDoBAERbJ3AqEqEgBAQAkJACAgBIdAfAiLY+sNWNQuBYSCgXgoBISAEhMDUIyCCbeqnSB0UAkJACAgBISAE5h2BIRBs8z5HGr8QEAJCQAgIASEw5wiIYJvzF0DDFwJCQAjMDwIaqRAYLgIi2IY7d+q5EBACQkAICAEhMCcIiGCbk4nWMIeBgHopBISAEBACQsBDoFeC7eyzzw6f//znw/Oe97ywatWqcKtb3Spsvvnm4cpXvnLYeuutw/3ud7+wxx57hFe+8pXh17/+tde/2nEXX3xxOO6448KrX/3qsNNOO4XtttsuXPe61w2Xv/zlw3Wuc52wzTbb5O2uW7cufPOb3wwXXXRRrTZ+8pOf5P2lz5771re+Vau+//znP6X1ffKTnxyrD1y9tsviXv/614cPfOADYXFxMcf6ggsuGKvXi5g03qI2X/va14b169eHr3/96+HnP/95OO+887zqG8XR96J2999//0Z1eoX++Mc/BsbxlKc8JTzwgQ8M22+/fbjWta4VrnrVq4bb3OY2YfXq1eFJT3pS/q798pe/9KpoHXfIIYeUvh9FOJTFv/Od7xzp13e/+123jY9//OMj+SYFvvOd77j1fOYznxkp2uSdOuCAA8KRRx4ZaOMPf/hDuOSSS0bqLAo0xe/AAw8MfHsnnHBC+Mtf/lJUvRvftM06c+Y2vBTJ+gdOrLmPecxjwsLCQrjZzW4WrnSlK4Utt9wy3O1udwuPfvSjw3Of+9zwwQ9+MJx//vmh6b/l/D7e9a53ue9aGYZV0w4//PANkDR5V6u0c+qpp25oo8zTJcbMdZW+Nc2zuLS3xLEcddRRvczPueeeG5uYy2dNgq0aRrzke++9d9hiiy3yje7Nb35zYDJ/+tOfhn/84x/hnHPOCbywX/nKV/JN/WUve1m+qDz4wQ8OX/ziFysvxmlv/vrXv+Yb501ucpN8UXrpS1+a1/WjH/0o/OlPfwps8n/+85/Dj3/840C7a9euDfe85z3DDW94w0D7fBhpfUV+xkD+IvfGN76xqKgbz4tdVBfxn/70p8fKQbCRVsetWbMmPO5xj8sJZzBauXJleNGLXhT+9a9/jdWfRkwab1EfXvziF+fE+L3vfe9wi1vcImy22WZht912y/FP62/iB5Oidl/4wheGH/7wh02q3VDm2GOPDbvuumv+bjCOww47LD94UO/f/va3AJF9yimnhC996UvhPe95T+BdY1PcYYcd8k1wQ0UdeCCuisbaNJ7NLu3arW996/D+978//w7SOtnwf/azn6VZC/1808xvWh7/q171qvxwlhZs8k5BYEBo3PWudw3Xv/7187kBmwsvvDCtesxPHvpR1z372c8OD3/4w8Od7nSnfB1jft/2trfla9dYIyaiaZtlfbRzZprM38m3v/3tOdbgxJr74Q9/OBx99NGBwwQb3e9///v8MAtBBwH82Mc+NlzvetcLz3rWs8Jpp51mqywMT8P3wXdXhlebNA62cfBN3tUqbU/6rvrAGIKtSt+a5oEBEnFjbWxaT1k53uPYxjw+OyfYXve61wU2AE6ZbGxVQeVk+NnPfjbnij3iEY+oxZH58pe/nBN8bJx1Fh76xmmdEwUL8sc+9jGiWjn6wuZVtRLGXDVvl/n++9//BuYKYorFu8u6vbrYWD/0oQ/lHM7VS5wpcPfyVYljIyrLRztl6WVpYHGPe9wjfOQjHwn0uSyvTfvGN74R2ATZAG3aNIc33XTT8N73vnesiyzwe+2111i8FwFh5nHJWXz5trwybeJOP/30QN/goLM5tKmrSlmInmc+85k5oXjooYdWKbLR8vz9738Pt7/97cMznvGMnJtdp2HKHnTQQeHud7974BA9qWyn38ekxuY0XRjP6cRXGHanBBunYLg2FdotzYIo4kEPelCAqCjNuJT47ne/OyfyzjzzzKVQ8z+4Vo961KMCH0vzWkJ+Aq9KhCGOhcPWpr22ZeEYMW+IgNrWVbU8G+wjH/nInOtZtUzMd8YZZ4RJ+EKwgW0sU/X5qU99Kjz/+c+vmr0wHxvg0Ig2Nmy4SnZQcGjWr19vo0fCJ598cnjDG94wEkfgdre7XYDjib8vB6cTzjzcz77aSOvle3nqU58avvCFL6TRy+bncMha+Ytf/KJVH5AwwA0vI9rm+ftoBW6NwsK4BlhzmLUzgg1xQRmxg3h01apVuZgMTtiee+4Z7n//+4fLXe5yLuyILV/wghe4aTES8emTn/zkAHcuxtknOnO0Q10sbNe85jVtlpEwxMsnPvGJkbi6AauzU1T+a1/7Wi4iLkrfmPFrlkSmG2vTY1zoIqFng7+OgxhDvJ2WQT8xDbP5gG0aV8W/zz77pO/ShiI3vvGNw3Oe85xw8MEHB8Sx6GUifoIoQ6S0IWPigWiD2Emipt4Lx9XjhvHtoMrgDQBdMnT87JxssskmgcPUZS97Wa9Yp3FwAhFh1+Hot+0A4t9f/epXbatpXZ7vgW/JVnTFK14xX1+ZU8TdrKc8X/Oa14T73Oc+wZsXvhveaVtXDM/79xFx6PMpjPtEd/h1d0KwsWBA6HhwoOzKQoEeGQro6B4ggkTPg40PUQMnVq8sogd0zrw0xC/oZHlpxLGgnnTSSQHdNtpB6R5CCgViOAKcysnnOS5CcHL30ry4a1/72iPRnL7ZREYincDnPve5kVhbz0hihQBcKzZQ6yBoWYyPP/74gE7W1a52tbHaOKmj9zKWUBDx1re+Ndc1tG3FMJyIH/zgBwGdPi57eNVA1BQRAl5+4jxxqMcZYiMjf1XHu/Lb3/52LDvECO8o2KCXyXvDAeBpT3taAANE8Fw8GCu4FIFYdenR+R+HkIhzkyeXDLxOsckjGoXYStOZS4i2NC76+Y655BPD8cnGA4cthqs8wdMbD8Tgb37zmwARvvvuuwfbP+pGJ6gq3pPw49uFGIMTjHoG9Vt3xhlnBA6pNr4oPKlNb9xpXNGcoYJh22QdIT/rHhxOxPQQaTyRgEC8oSPFIdqWBWPEzTZ+2r6Pb3/726XrD9ih62jHcdvb3nZiOfCx5Wy46F2l3SruIQ95iK0y9I0xesST+obO3ljHliKe/vSnT8Rtv/32W8pZ/gdTYFIfytJXrFhR3sDUpnbTsU4INhZnFlXbJTgTLOYsFDYthm9wgxuEd7zjHbnytl2IITSKRFT77rtvQP8i1hOf3OJjU0dxlI8zy7KYlD+zLMt17GA9QzjaNsmEeLWIAM2y0frIjziJZ3Qo8rPwxXDREwIyTeMGVxrGn2Xj7RFfx2VZlt+QRYGa27P0zRt33RuuZX1gg2LDhovGR+otnpQnjWcVx6Zs+8gN4Je//OX5pYa0DrikVUTqsQybc/THJwQMm3KWFc8BnAoOFh6n7Ygjjmgk9o3tL8eTd5nv2bbNQWtxcXEkmks8cGZHIpcCN7rRjQI6bUveTv7AeKuttgpc6oCgfNOb3uTWa98NN1OFSLj+rF3cYkevtWgsJ554YoXa+suC2B8pg22BwwRrn41Pw6wF69atS6NyP2su720eSP7T95GA0ZNXGPcE7AxV25pg49o7nBsPExa7bbfd1ksai4OrhQkFm8AibLlsmIlgQ7Z5CcPN22WXXfCWuizL8tt9b3nLW9x8nFy9BRnq3xaAi3jnO995JNoSYyOJSwFOwJajww24paSRP6+9kQwNAigoe1yh0047LcDJaFBlaRFO/N7mQCFOlTyrOI9rBscLpfkdd9xxpArEY+hCjkSWBLgwYJNvectbFors07yXucxl8hu3YApBjLkEOACcVtn807xD8DMGzO7YvsIJT82zQIzDabL54LrxTdj4rsIo/3NZxtZ3zDHH2KhOwnClIeBsZd76YPP0GUayweHStoH5JBvnhblNyk1YDr8cTNCn5Z31xKL6PjwEu40Txt3iOYu1tSbYimw1IZ6Dw1IHNPSEsJOGzSt0L2Db//vf/w72tFgk+uAEzqm4TpucRjFz4ZXxCAQvH5yc+973viNJ6DqVEVtWHAphC8t6pJIeA3BSvOrTq9leetM4iESvrCXGvTzEgaU3H1Fk9YAHPIBsIw5O60hEScC7Lg5B7cV71SAywPQCmzvmMCC+IVS9vNMeB2fx8MMPHxM9wuGMhyoONN58ILJE/NbnGCGQuclr2+DAwZzZ+LbhLMvyW5i2HohVRKc2fmOFi97Nqn1asWJFYP3GdiHv7+rVqwOHFKsTyni8tsDaiye/ddQ/K9+HHVtXYQ9LYdwVurNRT2uCDaLKgwJxoxdfFgc3Artp3AJE9wIRIeIQW2ZxcdFG5WH01HJPjf9Y/NeuXeuW8E48Xkb0v7hhlaahs1dG/FiCDWLT+2DTOrv0b7HFFm51VRd7t3BJZJZlbipGaN2EkcgQ4J6gS5ZGc4FkYWEhj3rYwx6WG0fOA//7D45BVfMhnkgT0Tbch/9VN1ePO97xjsEbOwQbnCX0+SwgvFPoLNr4PsJFxLB9R7pqO8vavb9d9SOtp0jNAH1LpBBp3rZ+fR9tEZxcXhhPxmjec7Qi2CAwYMtbEDml4Wx8F+GzzjoreEQiIos73OEOjZrAnAfEoi38ve99L3CKtvE2jJIyJ/4VSyfWNK1ILApRZHW34NDVtfuVtlXXD7fEK+MtGl6+unF2vLG8J9qKaenT4+Yg0okEPdhbsSjlq3LZqJB2xAAAEABJREFUMKJMfusQFd385jcPcGJR4sb8i80zq2EOMvyiQzo+3nWIZC79pPH4US+4xjWugbd3V0SQ9PH+wt313l+IRg4NvQ+2oAG+HQx/22QuWmGfju8B4g1D5jZP3bC+j7qI1c8vjOtj1qjEgAu1Itiw2eMRGd4i0hVGLNRsGrY+FJ1tXNXwFa5whcCm7OWHm+DFp3H0B8LBioK42JDmi35LyFH2Xve6V2BjiHn6floOX2yvj7njJiimXGIb8cm4PVFmTI9PDgYf/ehHY3DDc+edd97gxxPFo/ij4/JJ9Jc9uRgD0e/lwcYVF2MQ1UOQQFxjHoHLG+jKeWX6jOOCD1zmJo5vtmrfEI1y2YB5SsugppCG8XNz1s4H8X042vcObbTVx/uLjTneAepPnXfTL01P/X3NGXqEaTvRD9cfsTXpGDLn0gaHjvXr14c670Csb0jfR+xzn08OLIuLi2GxgWM98/o2DxhjOaAJZh5jyMNw1uNaEWz//Oc/XXz6WDRjQ4ipoj99tm3TU7Km/qIxkhZdJLTYyGMcTzhpvKD4U2eJJQg9fl81zdOnH/tY3tV1uFRFum11+wNnkgsF2CtDf42fxbF1sEBVmTf0AakvLQ9xBVczjUOBGiIjjUPE7nFH0jz4UZKHwOaWMeEix2L71a9+NbzkJS/J7VmBGZxdLPrDkS0q12U8BAs2DZu4uiJLRKNFJj3imMCAiwYx3OeTbw0zLqgc2HbQX2UebXzdMLcv0R3CDBHcd9QzvDoghrx4L67GnOU/H5fObdmccQGDyyBem2kc4+HQsccee+Q/X8V7jp4xuorexYW0LH5wHcr3QX/7dpj1WLVq1dhcVYnjdrXXv3nAmItZVTCyeR7/+Md7kM1d3OAINrtxxxnjBBn9TZ5FItwqBFtsjxuL0R+fEBvRzxNuEycM/NHBuYn+vp6ISSAonvjEJwaMDXvtYHOs6sUHNs0sy0KW+e7qV7964CIFP5fDZmHbg2tTZLLF5vXEmmykWZaNZL3KVa6SGwsdiVwKeOLUpeixPy63cCu5zmUZzCB8//vfD+hsQtxwW9gztTDW2IAisN3lKaLHITzhCU/If5Myhrt+gjG2wSCg4ERDZHhteLcbvXyYA8qyrPDd5d1kPUEvlZvuXh3YgCziynv5+4yDEOP9K5sj2z629bhwsPvuu+cmf7jwNWmt0/dhUew+LIy7x3SWamxFsHm2vACHBZbnkFzRYselhKrjQOmaDSXNb8WfEHAWH0+Ul9ZR1c/mkmX+RoS+DQQFdqy8+th8PJtaY3k7iOCiAUQNoppJ1bGxYIjY5uOSgY0j7GEJwQbXhPRJDkv/ELaYBIFjw+Y9qUyajrmWnXbaKRSZMUnzDsWPSBCxf1F/IaAwSF2UXjW+6BDAN4i9Rgiooos8vA+IZau21SYfB7ONxVGs2k9UDuDoYz+yrh4fepnoH3KzmTrK2tT3UYZON2nCuBscZ7GWVgQbXBQPFI+j4uVrElfUZlv7YZgE8PpTdBPLy0uc1WtBBy7Fgxuw5IsORVMIvRhejie/RIBCfRG2XfYJ8S+cEjbfKvXCXUP/J83LnMDJSuOin58fs2JRfuUBMWbMM+nJQeShD31owJAl3Bj6AEu+zjytXbs2FBl4ndT+NKXz/nIztKxPcL0x21CWp880ROPYvsuyrM9mAmJECHGIefuO9dpwxcr5LnjnUD/g4IDBXw6QvM9VqkA/mMMGh6Sy/NSn76MMofZp84Jxe6Tmq4ZeCLbf/e53vaG4cuVKt+4igsvN7ESmRFWaXPe0ih5VWh4/HB6eKAJDBOCPjoUv+pfjCcGISO+mN71pr81zo43TO7pz6LRVbQxiyebFSjtiZc8xFnTKbBmvHpvHC/MzXhhihosE4QcBc+CBBwZEsuhueWViHHptnq5VTG/6pE+YnGniqoqh6RsXitB5sgQzadYhXoN7bOP7DkMoQoyj/9NnW694xSsChBBzymZat62NNWexX3DT0bPkG0ENA04/OndFB51YjssVXKiJ4UlPxjVt38ekPneRDje4yfdHmToHP/o6SxijPw0Gdd373vc+oJh714pgYxP2REZFxE8XaBe1OS0cNpToES2kY2WxJMytQog2/NEhyon+jfWE0GCR5Vch4HbBYavbNnp3bGKe8wgyzIjUJaqxuu7dDuJXLqxSahpGD82OB4ICA8c2vk44y7JcLw9Fb26twn1DRFd0OxJRExjXaaNKXkzQLCwshIUGrkhX02sXUeiJJ544lsTNUfQFbQL6im0xtnV64S233DLEDROzK9zy9vIVxXHBx3tviUOkeGm5S318J95ad2mOct/GmjOvF3zvcJ65vMD3hD4rem/g6OVnU4VY99LK4rJsOr6Psj52lcalpybfH2XacGezbNgYb7/99o3Wrbvc5S5dTd2g62lFsHGqLdqcTz755EbAcAvUEjVpRbzs3ikRYsC7kZmWLfJzixDuj03nJ17Qt7Lxk8JWLIp4go0Mva20LC8hys1pXBs/REvRyeXoo48OzAmLNcrFcJy4pYl+UJM2uRG73377Bc+hJ+dxIbjsUDa3th9VTXLYcl4Y/CH0vLSmcWCHOI5f3uD3TL16+IkqL37a47DdhVjX9pNfcYDrBnFj0+BAoUtl46uGIxHmvcMQ4YjsEL/CwUfnis2vat1pPgg2770lDpEityfT/PjhVB1yyCF4B++wHcfNUt5N71deMFXDmth2oLP8fbTFpqvywrgrJIdRTyuCjSF6xBPxTX51gHJcoYfjg84Q5i88cQy/gEBe69Y5P2Zs83hhfjvRi99tt9286IlxlmvGJQM2Ias831YcajuCjTA2Mc8h+kTJn8U6y/rV9eGmE9wW2z+4oFU3dMw3QFTaOtqEu64v7QsEm0d8Q8Sk+Ybg54IGRJm9aACnBkOsjAEuo3eb9qCDDgpND05lXAvMzaCMjXiI9vt0jNHjIPKzY1V/OaPP/nVVNzpv3AD26uv6vZ2l78PDaxrihPE0zEK/fWhNsKHL43URvS30Iby0ojjEZrDjsVmEKAk2Pjpk2PJKy0DMpeHoR/RYd7OAk4C4LNaRPrGkn4ar+rlxaTmP3CqDYEnrsIRdmjZ0PwrPEN52HHBGjj/+eBs9FobAtXiNZaoZgSFRu+FCTHO7FvEfhkVRukbsDvexTvVZloUiEVOdeqYhL3MEV9j2hd/35bYx8Zzs+W1IRH2EowNPOKlNRGqxjuV+Mo/of9l+wN3D9I2NX44wayX4cwCC68khdvPNNw+nnHJKre5AtJUVYD71fZQh1D5tSjBuPxDV0DsCrQk2RELcRLI95SVkcZt04yiWYzGEo0W5GMeT8paLx8/lQMyRbt1ee+2VKwfbeC+MKQIM+XlpLIBtFPGtWBRuYdoO3AkIuzRulvxwKDwuK/ML5pM2dG79WTwQhyOugfs2yXm/KUnblsuG6BauEMZh0etBbI3o7YgjjghFBi5tvwifd955gQsP+FMHRzMNT7sf3BAN2n4ivud7TuPRR/FsnyFOQ7SY5h2aH102T98PLjmH0eUeD3rCe+65Z0A6wDt93HHHBS4X1BXbYsLGG0t8b/V9eOh0GyeMu8VzlmtrTbABDidvntah98GNvhNOOMEmjYRZaLBt5G14GHr1bv3BEfGMvLIAcUMKJeGRRkwADgIbDkq4Jin/EXHL1bN5JoUniTsnpU+qfwjpGBdFPGv7Cheg7CYavybg6ZvxjnhzbusnjG4OYjT8qfP04iwhQn4ISux6wckgPMmhf8UlA5sPwt/GTWsYIhhRqNUzxEYh3JwsGxelY7AVUaYdEzpunXJIbQM9h+EcHnzwwW4r3LZkzXITN1IkOqTo2NrmDj300MC3xeHEptkwertY7LfxiJ05UMZ4fR8Rif6ewrg/bGep5k4INk7fReYCuAyA/hQGTdEBOeywwwK3JSHmcLD02Vy5bWeBReEf0ZqNJ4zY6oADDsA75uCMsKDB5UJHg80GcRhP+oDpDTiDmGkYK7wUwal1u+22W/I1/0OPC52bohrmgWBj7Jz42fzwpw6MIdzSuOiHWIPjGsPxWSR+j+n26eX3fqqKfJ74Fk4R87jLLrsExO30127UHAx23XXXwEZp2+dSTpH43uatE4YwhFBq4zwTHBxSUO63fdl3330D+o82njBjZI7xp44+eptQmmfa/Vzi8UTjrC/8MkCd/oNHm/mibDpnWZYFpAm2D+j8Is6FmOMbQ/0Ablyqj8jtZm6MYgsRCYatgzFvuummG6KH9n1s6HiPHswTMSdtXLrGzQvG7MFtMMOkUo/TOvVVd0KwMUpO1Igq8VsXOSYY4GQRx3gqiyGORQWdNVsGBWd+u87bSGNedGWKNkROmGyycP8QHey4446BJ33A8CULW6wnfWLdnhN0GlfB72Yp0oGDkNtmm23cMrMWCWHtbW5sIIhG4erYMXsiJ94HTInYvGVhCCnEDTaPrR8OEpw3j3vHe4J4FOKf9xs9oSzLNvysEZset0RtG4Q5LGDmBX+Xjs0fe2BtnDXgzKbOYcb2k/nzRKRpPg5HELVpHH7so4Er/qE6OPmeQWl0bBlf1XH1MWfc9CxSDYEzzGGYw/RWW20VMH2SZf//3iLuhAhnzm3/sRFmL28N7fuwY+ojjIpLm++PsinBNi8Ycyhk7E0dZnz6mM+h1NkZwcZJG25DFyIgFg3qgqCbBCQGTVmYJuWrkg4xyQWELMuqZJ+Yp4iLVkTITaxwoBkwD4Eit+0+p397YuLEDzfU5uWCBjpsNr4sjGV6Dgc2DwQbNyHT+B122CHAwfCItjRfVT+K4BBsVfMvdz5UD9APtP2Ac8hmb+NtmIsKENU2HsLAciVtnmkOsxbx/np9ZL3AXIyXtjHi2OS5EFBEtNXtA7fMOczytGXn/fuwePQRvhTjzTqpfmhrUCeDnvFKOiPYwImTG+LOffbZJzTd+FavXh2wGZbqUFB3mYPFijIw3LGyfEVpcLz4aSY2p6b99upG9466bVoRIWfzzUoYYh5TCd544N4gNo9pcGTgasVwfDYlcr1yiMI97ggLJpwndBtju3WfXLaAK8M42hhardtum/yoKXBAsnXAvfYuFNl8hLk9Cjcbf+oQH3KhI40bmp9fU7C3vhkDOnrLTZRHog0udpu1i8PxMcccE+DIMTbPzev34WHRV5ww7gvZ2ai3U4INSOCCoFuG+QS4JxBgbNikFTnSsdt16qmnhqOOOio0uT2JOQZ+9gkzHSjdwllhMStqE8VazDhAHCI+QMG8KG+beEucwWmCkGtT5xDLYozUI6jh6iCqjmOC+xX98QmnDLFbDNd5oq/o6dB57VDvwsJCftsTXS5uLZe9Q+THIXJC/Aq7n3cJfc4s64ZLS/19Or5Tj6BC9FtEZBf1B46Tt+Hzywh8Z0Xlpj0eEyaenh79RkQDpxj/cjneUeaKuaQ/6K9N6gvrNLrFzD0cbQj2KuXm7fuYhGMf6cK4D1Rno7ca0QoAAAQvSURBVM7OCbYICxcGMK4JAYZlfRZsdIHY1CCoWMSxtYUZgTPPPDNgWgF9mVi+6XPrrbcOnHpRCqVefloHHSNMTCA+5aIDHB3ENPSFRSvLqm+uXJ5A7yp1WAwv6u/+++8f0rxYaS/Ky+KZ5sW/fv36sexspqRZd+SRR47lbRvhjZd2PXMOk9qCoKasdcxVLMuNYpuO+RU2zZinzhP9I/TlbJ28C2X1cMMULhkiLzgpxx57bODnqBD9wUGjPFw6+kY6BCAHgDKdy7L2itKwK2j73kUY5V/axM4hvy5i60Q07YnGKFPksiwLmJewdRFOOXVdvlNFfYnxHn6MLaZXfXLIYhyes2aHvDa9cnXj4pwV9Zk1F25gvBxz0kknBb45bFuiu8utV1Q+uCHP2siazLrY5DA0Ld9HERbEn3766SNrL3iDCWlVXdG7Sl1tHQe9sn4sB8aYsvHGxUGgrK82jXXSq6dtHCaXbFvzFO6NYEtBjKc5xFNsahBUmA/gJMEN0W5FR5e2jO7NtttuG3beeecAMRRFPCiCNyUALq1dvnlAAO4cCyu6mdzkwnwHHDTeJS4cwP2bBxw0xmEhsHLlysANZ7ja6CeuWbMm7L333gGOM2aPeK+7GBH16PvoAsniOoRxMTbzlrJRCLZ5A1XjFQJCQAgIgRlAQEMQAlOEgAi2KZoMdUUICAEhIASEgBAQAh4CItg8VBQnBIaBgHopBISAEBACc4KACLY5mWgNUwgIASEgBISAEBguAv0SbMPFRT0XAkJACAgBISAEhMDUICCCbWqmQh0RAkJACAiBIgQULwTmHQERbPP+Bmj8QkAICAEhIASEwNQjIIJt6qdIHRwGAuqlEBACQkAICIH+EBDB1h+2qlkICAEhIASEgBAQAvUQKMgtgq0AGEULASEgBISAEBACQmBaEBDBNi0zoX4IASEgBIaBgHopBITAMiAggm0ZQFeTQkAICAEhIASEgBCog4AItjpoKe8wEFAvhYAQEAJCQAjMGAIi2GZsQjUcISAEhIAQEAJCoBsEpqkWEWzTNBvqixAQAkJACAgBISAEHAREsDmgKEoICAEhMAwE1EshIATmBQERbPMy0xqnEBACQkAICAEhMFgERLANduqG0XH1UggIASEgBISAEGiPgAi29hiqBiEgBISAEBACQqBfBOa+dhFsc/8KCAAhIASEgBAQAkJg2hEQwTbtM6T+CQEhMAwE1EshIASEQI8IiGDrEVxVLQSEgBAQAkJACAiBLhAQwdYFisOoQ70UAkJACAgBISAEBoqACLaBTpy6LQSEgBAQAkJgeRBQq8uBgAi25UBdbQoBISAEhIAQEAJCoAYCIthqgKWsQkAIDAMB9VIICAEhMGsIiGCbtRnVeISAEBACQkAICIGZQ0AE27JMqRoVAkJACAgBISAEhEB1BP4PAAD///0Dt9AAAAAGSURBVAMAn+1R9OsLg38AAAAASUVORK5CYII=";
