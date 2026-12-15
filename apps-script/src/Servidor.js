@@ -1,17 +1,21 @@
 /**
- * Compras Express — versão gratuita para celular. PARTE DO SERVIDOR (roda no Google Apps Script,
- * dentro da sua planilha). Nada sai da sua conta Google:
+ * Compras Express — versão gratuita para celular. PARTE DO SERVIDOR (roda no Google Apps Script).
+ * Nada sai da sua conta Google:
  * - XML da NF-e é lido direto;
  * - foto, print e PDF passam pelo reconhecimento de texto (OCR) gratuito do Google Drive, num
  *   documento temporário que é apagado na hora;
- * - a revisão fica numa aba oculta "CE_Pendentes"; o histórico dos lançamentos, em "CE_Registro".
+ * - a revisão fica numa aba oculta "CE_Pendentes"; o histórico, em "CE_Registro".
+ * Opcional (desligado até você ligar): buscar XMLs no Gmail e ler uma pasta do Drive.
  */
 
 var CE_ABA_PENDENTES = "CE_Pendentes";
 var CE_ABA_REGISTRO = "CE_Registro";
 var CE_ABA_DEPARA = "CE_DePara";
+var CE_ABA_IMPORTADOS = "CE_Importados";
 var CE_COL_PEND = ["id", "lote", "arquivoId", "arquivo", "hash", "doc", "indice", "valores", "problemas", "cor", "duplicata", "aprovada", "forcada", "criado"];
 var CE_COL_REG = ["lote", "quando", "usuario", "aba", "linha", "gravado", "chaves", "hash", "arquivo", "desfeito"];
+var CE_COL_IMP = ["origem", "id", "quando", "resultado"];
+var CE_CAMPOS_NOTA = ["data", "fornecedor", "cnpj", "numero", "chave", "total_nota"];
 
 // ---------------------------------------------------------------- entrada
 
@@ -26,6 +30,8 @@ function onOpen() {
     .createMenu("Compras Express")
     .addItem("Abrir aqui", "ceAbrirAqui")
     .addItem("Link para abrir no celular", "ceMostrarLink")
+    .addSeparator()
+    .addItem("Preparar link para outras pessoas", "ceLigarLinkUnico")
     .addToUi();
 }
 
@@ -44,10 +50,62 @@ function ceMostrarLink() {
   ui.alert("Abra este link no navegador do celular e use “Adicionar à tela inicial”:\n\n" + url);
 }
 
+/**
+ * "Link único": quem instalou publica uma vez e manda o link. Cada pessoa usa com a própria conta e
+ * a própria planilha (cola o link dela na primeira vez). Os dados de cada uma ficam na planilha dela.
+ */
+function ceLigarLinkUnico() {
+  PropertiesService.getScriptProperties().setProperty("ce_link_unico", "sim");
+  SpreadsheetApp.getUi().alert(
+    "Pronto. Agora, em Implantar → Gerenciar implantações (ou Nova implantação):\n" +
+      "• Executar como: Usuário que acessa o app\n" +
+      "• Quem pode acessar: Qualquer pessoa com Conta do Google\n\n" +
+      "Mande o link para quem vai usar. Na primeira vez, a pessoa cola o link da planilha dela."
+  );
+}
+
 // ---------------------------------------------------------------- utilidades
 
+function ceLinkUnico_() {
+  return PropertiesService.getScriptProperties().getProperty("ce_link_unico") === "sim";
+}
+
+/** Configuração de cada pessoa (as versões antigas guardavam na planilha). */
+function ceConfig_() {
+  var u = PropertiesService.getUserProperties().getProperty("ce_config");
+  if (u) return ceJson_(u, null);
+  if (ceLinkUnico_()) return null;
+  try {
+    return ceJson_(PropertiesService.getDocumentProperties().getProperty("ce_config"), null);
+  } catch (e) {
+    return null;
+  }
+}
+
+function ceGuardarConfig_(cfg) {
+  PropertiesService.getUserProperties().setProperty("ce_config", JSON.stringify(cfg));
+}
+
+function ceAbrirPlanilha_(idOuLink) {
+  var id = String(idOuLink || "").trim();
+  var m = id.match(/\/d\/([a-zA-Z0-9_-]{20,})/);
+  if (m) id = m[1];
+  if (!/^[a-zA-Z0-9_-]{20,}$/.test(id)) throw new Error("Esse link não parece de uma planilha do Google. Copie o endereço da planilha aberta.");
+  try {
+    return SpreadsheetApp.openById(id);
+  } catch (e) {
+    throw new Error("Não consegui abrir essa planilha. Confira se o link está certo e se ela é sua (ou compartilhada com você para editar).");
+  }
+}
+
+/** A planilha das compras: a escolhida pela pessoa ou, se nenhuma, esta mesma. */
 function cePlanilha_() {
-  return SpreadsheetApp.getActiveSpreadsheet();
+  var cfg = ceConfig_();
+  if (cfg && cfg.planilhaId) return ceAbrirPlanilha_(cfg.planilhaId);
+  if (ceLinkUnico_()) throw new Error("Escolha a sua planilha primeiro.");
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error("Escolha a sua planilha primeiro.");
+  return ss;
 }
 
 function ceAbaInterna_(nome, colunas) {
@@ -85,10 +143,6 @@ function ceJson_(v, padrao) {
   }
 }
 
-function ceConfig_() {
-  return ceJson_(PropertiesService.getDocumentProperties().getProperty("ce_config"), null);
-}
-
 function ceHoje_() {
   return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd");
 }
@@ -105,31 +159,58 @@ function ceNovoLote_() {
   return "L-" + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyyMMdd-HHmm") + "-" + Math.random().toString(36).slice(2, 6);
 }
 
+function ceTemDrive_() {
+  return typeof Drive !== "undefined" && !!Drive.Files;
+}
+
 // ---------------------------------------------------------------- estado e configuração
 
 function ceEstado() {
   var cfg = ceConfig_();
-  var pend = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND);
-  var reg = ceLerTabela_(CE_ABA_REGISTRO, CE_COL_REG).filter(function (r) {
-    return !r.desfeito;
-  });
-  return {
-    configurado: !!(cfg && cfg.aba && cfg.mapeamento && cfg.mapeamento.some(Boolean)),
-    config: cfg,
-    abas: cePlanilha_()
-      .getSheets()
-      .map(function (s) {
-        return s.getName();
-      })
-      .filter(function (n) {
-        return n.indexOf("CE_") !== 0;
-      }),
-    planilha: cePlanilha_().getName(),
-    pendentes: pend.length,
-    ultimoLote: reg.length ? reg[reg.length - 1].lote : null,
+  var base = {
     campos: CE_CAMPOS,
     url: ScriptApp.getService().getUrl() || null,
+    linkUnico: ceLinkUnico_(),
+    diagnostico: { driveApi: ceTemDrive_(), gmailApi: typeof Gmail !== "undefined", publicado: !!ScriptApp.getService().getUrl() },
+    config: cfg,
+    configurado: false,
   };
+  var ss;
+  try {
+    ss = cePlanilha_();
+  } catch (e) {
+    base.precisaPlanilha = true;
+    return base;
+  }
+  base.planilha = ss.getName();
+  base.planilhaPropria = !(cfg && cfg.planilhaId);
+  base.abas = ss
+    .getSheets()
+    .map(function (s) { return s.getName(); })
+    .filter(function (n) { return n.indexOf("CE_") !== 0; });
+  base.configurado = !!(cfg && cfg.aba && cfg.mapeamento && cfg.mapeamento.some(Boolean) && ss.getSheetByName(cfg.aba));
+  if (!base.configurado) return base;
+  var reg = ceLerTabela_(CE_ABA_REGISTRO, CE_COL_REG).filter(function (r) { return !r.desfeito; });
+  base.pendentes = Math.max(0, ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND).getLastRow() - 1);
+  base.ultimoLote = reg.length ? reg[reg.length - 1].lote : null;
+  base.automacao = cfg.automacao || { gmail: false, marcador: "", pasta: false };
+  base.ultimaImportacao = ceJson_(PropertiesService.getUserProperties().getProperty("ce_ultima_importacao"), null);
+  return base;
+}
+
+/** Usa outra planilha (cola o link). Vazio = volta a usar esta mesma. */
+function ceEscolherPlanilha(link) {
+  var cfg = ceConfig_() || {};
+  if (!String(link || "").trim()) {
+    if (ceLinkUnico_()) throw new Error("Cole o link da sua planilha.");
+    delete cfg.planilhaId;
+  } else {
+    cfg.planilhaId = ceAbrirPlanilha_(link).getId();
+  }
+  delete cfg.aba;
+  delete cfg.mapeamento;
+  ceGuardarConfig_(cfg);
+  return ceEstado();
 }
 
 /** Lê o cabeçalho da aba e sugere o que vai em cada coluna. */
@@ -142,14 +223,10 @@ function ceLerCabecalho(aba, granularidade) {
   var forms = sh.getRange(1, 1, ult, cols).getFormulas();
   var linhaCab = ceDetectarCabecalho(vals);
   var comb = forms.map(function (l, r) {
-    return l.map(function (f, c) {
-      return f || vals[r][c];
-    });
+    return l.map(function (f, c) { return f || vals[r][c]; });
   });
   var analise = ceAnalisarAba(comb, vals, linhaCab);
-  var cab = vals[linhaCab - 1].map(function (x) {
-    return String(x).trim();
-  });
+  var cab = vals[linhaCab - 1].map(function (x) { return String(x).trim(); });
   return {
     linhaCabecalho: linhaCab,
     cabecalhos: cab,
@@ -160,27 +237,50 @@ function ceLerCabecalho(aba, granularidade) {
   };
 }
 
-function ceSalvarConfig(cfg) {
-  if (!cfg || !cfg.aba || !cfg.mapeamento || !cfg.mapeamento.some(Boolean)) throw new Error("Escolha a aba e pelo menos uma coluna.");
+function ceSalvarConfig(novo) {
+  if (!novo || !novo.aba || !novo.mapeamento || !novo.mapeamento.some(Boolean)) throw new Error("Escolha a aba e pelo menos uma coluna.");
   var usados = {};
-  cfg.mapeamento.forEach(function (c, i) {
+  novo.mapeamento.forEach(function (c, i) {
     if (!c) return;
     if (usados[c]) throw new Error("O campo “" + ceRotulo(c) + "” está em duas colunas.");
-    if ((cfg.colunasFormula || []).indexOf(i) >= 0) throw new Error("Uma coluna com fórmula não pode receber dados.");
+    if ((novo.colunasFormula || []).indexOf(i) >= 0) throw new Error("Uma coluna com fórmula não pode receber dados.");
     usados[c] = true;
   });
-  PropertiesService.getDocumentProperties().setProperty("ce_config", JSON.stringify(cfg));
+  var cfg = ceConfig_() || {};
+  ["aba", "granularidade", "linhaCabecalho", "mapeamento", "colunasFormula"].forEach(function (k) { cfg[k] = novo[k]; });
+  ceGuardarConfig_(cfg);
   return ceEstado();
+}
+
+// ---------------------------------------------------------------- o que já está na planilha (com cache)
+
+function ceRegistrosPlanilha_(cfg) {
+  var sh = cePlanilha_().getSheetByName(cfg.aba);
+  if (!sh || sh.getLastRow() <= cfg.linhaCabecalho) return { registros: [], sh: sh };
+  var vals = sh.getRange(cfg.linhaCabecalho + 1, 1, sh.getLastRow() - cfg.linhaCabecalho, Math.max(sh.getLastColumn(), cfg.mapeamento.length)).getDisplayValues();
+  return { registros: ceRegistrosDaGrade(vals, cfg.mapeamento), sh: sh };
+}
+
+/** Chaves de duplicata e preços de referência. Guardado por 10 min (muda sozinho quando a aba cresce). */
+function ceIndice_(cfg) {
+  var sh = cePlanilha_().getSheetByName(cfg.aba);
+  if (!sh) return { chaves: {}, precos: {} };
+  var cache = CacheService.getUserCache();
+  var chave = "ce_idx_" + cePlanilha_().getId().slice(0, 20) + "_" + cfg.aba.slice(0, 40) + "_" + sh.getLastRow() + "_" + sh.getLastColumn();
+  var guardado = cache ? cache.get(chave) : null;
+  if (guardado) return ceJson_(guardado, { chaves: {}, precos: {} });
+  var idx = ceIndiceDaPlanilha(ceRegistrosPlanilha_(cfg).registros);
+  var texto = JSON.stringify(idx);
+  if (cache && texto.length < 95000) cache.put(chave, texto, 600);
+  return idx;
 }
 
 // ---------------------------------------------------------------- leitura dos arquivos
 
 function ceOcr_(blob) {
+  if (!ceTemDrive_()) throw new Error("Falta ativar o serviço “Drive API” no Apps Script (veja o guia de instalação).");
   var nome = "CE-temporario-" + Date.now();
   var arq;
-  if (typeof Drive === "undefined") {
-    throw new Error("Falta ativar o serviço “Drive API” no Apps Script (veja o guia de instalação).");
-  }
   if (Drive.Files.create) {
     arq = Drive.Files.create({ name: nome, mimeType: MimeType.GOOGLE_DOCS }, blob, { ocrLanguage: "pt" });
   } else {
@@ -193,7 +293,7 @@ function ceOcr_(blob) {
       if (Drive.Files.remove) Drive.Files.remove(arq.id);
       else DriveApp.getFileById(arq.id).setTrashed(true);
     } catch (e) {
-      DriveApp.getFileById(arq.id).setTrashed(true);
+      try { DriveApp.getFileById(arq.id).setTrashed(true); } catch (e2) { /* o Drive apaga sozinho da lixeira */ }
     }
   }
 }
@@ -206,101 +306,116 @@ function ceDePara_() {
   return t;
 }
 
-/** Chaves de documentos que já estão na planilha (para achar duplicatas). */
-function ceChavesNaPlanilha_(cfg) {
-  var sh = cePlanilha_().getSheetByName(cfg.aba);
-  var chaves = {};
-  if (!sh || sh.getLastRow() <= cfg.linhaCabecalho) return chaves;
-  var vals = sh.getRange(cfg.linhaCabecalho + 1, 1, sh.getLastRow() - cfg.linhaCabecalho, sh.getLastColumn()).getDisplayValues();
-  vals.forEach(function (l) {
-    var o = {};
-    cfg.mapeamento.forEach(function (c, i) {
-      if (c) o[c] = l[i];
-    });
-    ceChavesDocumento(o).forEach(function (k) {
-      chaves[k] = true;
-    });
+/** Chaves de duplicata do que está na revisão e do que já foi lançado (e não desfeito). */
+function ceChavesInternas_(pend, reg, ignorarArquivoId) {
+  var outras = {};
+  pend.forEach(function (p) {
+    if (p.arquivoId === ignorarArquivoId) return;
+    (ceJson_(p.doc, {}).chaves || []).forEach(function (k) { outras[k] = "na revisão (" + p.arquivo + ")"; });
   });
-  return chaves;
+  reg.forEach(function (r) {
+    ceJson_(r.chaves, []).forEach(function (k) { outras[k] = "lote " + r.lote; });
+  });
+  return outras;
+}
+
+function ceAcharDuplicata_(chaves, idxChaves, outras) {
+  var dup = null;
+  chaves.forEach(function (k) {
+    if (dup) return;
+    if (idxChaves[k]) dup = "Já está na planilha (" + ceExplicarChave(k) + ").";
+    else if (outras[k]) dup = "Repetida: " + outras[k] + " (" + ceExplicarChave(k) + ").";
+  });
+  return dup;
+}
+
+/** Avisos de preço (só avisam; nunca mudam valor). */
+function ceAvisosPreco_(linhas, precos) {
+  return linhas.map(function (l) {
+    var m = ceAlertaPreco(precos, l.descricao, l.unitario);
+    return m ? [{ nivel: "aviso", campo: "unitario", msg: m }] : [];
+  });
 }
 
 /**
- * Recebe UM arquivo do celular (base64), lê e coloca as linhas na revisão.
+ * Núcleo comum (celular, Gmail e pasta do Drive): lê, confere e põe na revisão.
+ * partes: [{ bytes, mime }] — mais de uma parte = várias fotos da MESMA nota.
+ */
+function ceProcessarConteudo_(nome, partes, codigo) {
+  var cfg = ceConfig_();
+  if (!cfg || !cfg.aba) return { ok: false, mensagem: "Configure a planilha primeiro." };
+  var todos = [];
+  partes.forEach(function (p) { todos = todos.concat(p.bytes); });
+  var hash = ceHash_(todos);
+  var pend = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND);
+  var reg = ceLerTabela_(CE_ABA_REGISTRO, CE_COL_REG).filter(function (r) { return !r.desfeito; });
+  if (pend.some(function (p) { return p.hash === hash; })) return { ok: false, repetido: true, mensagem: "Este arquivo já está na revisão." };
+  var jaLancado = reg.filter(function (r) { return r.hash === hash; })[0];
+  if (jaLancado) return { ok: false, repetido: true, mensagem: "Este arquivo já foi lançado (lote " + jaLancado.lote + ")." };
+
+  nome = String(nome || "arquivo").slice(0, 150);
+  var ehXml = partes.length === 1 && (/\.xml$/i.test(nome) || /xml/.test(partes[0].mime || ""));
+  var doc;
+  if (ehXml) {
+    doc = ceLerXml(Utilities.newBlob(partes[0].bytes).getDataAsString("UTF-8"));
+  } else {
+    var textos = partes.map(function (p, i) {
+      return ceOcr_(Utilities.newBlob(p.bytes, p.mime || "image/jpeg", "parte-" + (i + 1)));
+    });
+    var texto = textos.join("\n");
+    if (texto.replace(/\s/g, "").length < 20 && !(codigo && ceDadosDoCodigo(codigo))) {
+      return { ok: false, mensagem: "Não consegui ler texto neste arquivo. Tire outra foto, mais nítida e de frente." };
+    }
+    doc = ceLerTexto(texto);
+  }
+  if (codigo) doc = ceAplicarCodigo(doc, ceDadosDoCodigo(codigo));
+
+  var arquivoId = Utilities.getUuid();
+  var linhas = ceLinhasDoDocumento(doc, { granularidade: cfg.granularidade || "item", arquivo: nome, lote: "revisao" });
+
+  // De/para: o que você já corrigiu antes é aplicado (com aviso informativo).
+  var dp = ceDePara_();
+  var notas = [];
+  linhas.forEach(function (l) {
+    ["descricao", "fornecedor"].forEach(function (c) {
+      var para = l[c] ? dp[c + "|" + ceNormalizar(l[c])] : null;
+      if (para && para !== l[c]) {
+        notas.push("“" + l[c] + "” → “" + para + "”");
+        l["_orig_" + c] = l[c];
+        l[c] = para;
+      }
+    });
+  });
+
+  var idx = ceIndice_(cfg);
+  var chaves = ceChavesDocumento(linhas[0]);
+  var duplicata = ceAcharDuplicata_(chaves, idx.chaves, ceChavesInternas_(pend, reg, null));
+  var probs = ceValidar(linhas, doc, { hoje: ceHoje_(), granularidade: cfg.granularidade || "item", mapeados: cfg.mapeamento.filter(Boolean) });
+  var precos = ceAvisosPreco_(linhas, idx.precos);
+  var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
+  var docInfo = JSON.stringify({ chaves: chaves, acrescimos: doc.acrescimos, desconto: doc.desconto, incertos: doc.incertos, avisos: doc.avisos || [], origem: doc.origem });
+  var novas = linhas.map(function (l, i) {
+    var p = probs[i].concat(precos[i]);
+    if (notas.length) p.push({ nivel: "info", msg: "Corrigido pelo que você ensinou: " + notas.join(", ") + "." });
+    return [Utilities.getUuid(), "revisao", arquivoId, nome, hash, docInfo, i, JSON.stringify(l), JSON.stringify(p), ceCor(p, !!duplicata), duplicata || "", false, false, new Date()];
+  });
+  sh.getRange(sh.getLastRow() + 1, 1, novas.length, CE_COL_PEND.length).setValues(novas);
+  var como = ehXml ? "XML lido" : codigo && doc.chave ? "Código lido" : "Texto reconhecido";
+  return { ok: true, linhas: novas.length, mensagem: como + ": " + novas.length + " linha(s)" + (duplicata ? " — possível duplicata" : "") };
+}
+
+/**
+ * Recebe do celular UM arquivo ({nome, mime, base64}) ou várias fotos da mesma nota
+ * ({nome, partes:[{mime, base64}]}), e o conteúdo do código de barras/QR, se a câmera achou.
  * Um arquivo com problema não atrapalha os outros: o erro volta só para ele.
  */
 function ceProcessar(arq) {
-  var cfg = ceConfig_();
-  if (!cfg) return { ok: false, mensagem: "Configure a planilha primeiro." };
   try {
-    var bytes = Utilities.base64Decode(arq.base64);
-    var hash = ceHash_(bytes);
-    var pend = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND);
-    var reg = ceLerTabela_(CE_ABA_REGISTRO, CE_COL_REG).filter(function (r) {
-      return !r.desfeito;
+    var partes = (arq.partes || [{ mime: arq.mime, base64: arq.base64 }]).map(function (p) {
+      return { mime: p.mime, bytes: Utilities.base64Decode(p.base64) };
     });
-    if (pend.some(function (p) { return p.hash === hash; })) return { ok: false, repetido: true, mensagem: "Este arquivo já está na revisão." };
-    var jaLancado = reg.filter(function (r) { return r.hash === hash; })[0];
-    if (jaLancado) return { ok: false, repetido: true, mensagem: "Este arquivo já foi lançado (lote " + jaLancado.lote + ")." };
-
-    var nome = String(arq.nome || "arquivo").slice(0, 150);
-    var ehXml = /\.xml$/i.test(nome) || /xml/.test(arq.mime || "");
-    var doc;
-    if (ehXml) {
-      doc = ceLerXml(Utilities.newBlob(bytes).getDataAsString("UTF-8"));
-    } else {
-      var texto = ceOcr_(Utilities.newBlob(bytes, arq.mime || "image/jpeg", nome));
-      if (!texto || texto.replace(/\s/g, "").length < 20) return { ok: false, mensagem: "Não consegui ler texto neste arquivo. Tire outra foto, mais nítida e de frente." };
-      doc = ceLerTexto(texto);
-    }
-
-    var lote = arq.lote || "revisao";
-    var arquivoId = Utilities.getUuid();
-    var linhas = ceLinhasDoDocumento(doc, { granularidade: cfg.granularidade || "item", arquivo: nome, lote: lote });
-
-    // De/para: o que você já corrigiu antes é aplicado (com aviso informativo).
-    var dp = ceDePara_();
-    var notas = [];
-    linhas.forEach(function (l) {
-      ["descricao", "fornecedor"].forEach(function (c) {
-        var para = l[c] ? dp[c + "|" + ceNormalizar(l[c])] : null;
-        if (para && para !== l[c]) {
-          notas.push("“" + l[c] + "” → “" + para + "”");
-          l["_orig_" + c] = l[c];
-          l[c] = para;
-        }
-      });
-    });
-
-    // Duplicatas: na planilha, na revisão e no que já foi lançado.
-    var chaves = ceChavesDocumento(linhas[0]);
-    var naPlanilha = ceChavesNaPlanilha_(cfg);
-    var outras = {};
-    pend.forEach(function (p) {
-      (ceJson_(p.doc, {}).chaves || []).forEach(function (k) { outras[k] = "revisão (" + p.arquivo + ")"; });
-    });
-    reg.forEach(function (r) { ceJson_(r.chaves, []).forEach(function (k) { outras[k] = "lote " + r.lote; }); });
-    var duplicata = null;
-    chaves.forEach(function (k) {
-      if (duplicata) return;
-      if (naPlanilha[k]) duplicata = "Já está na planilha (" + ceExplicarChave(k) + ").";
-      else if (outras[k]) duplicata = "Repetida: " + outras[k] + " (" + ceExplicarChave(k) + ").";
-    });
-
-    var mapeados = cfg.mapeamento.filter(Boolean);
-    var probs = ceValidar(linhas, doc, { hoje: ceHoje_(), granularidade: cfg.granularidade || "item", mapeados: mapeados });
-    var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
-    var docInfo = JSON.stringify({ chaves: chaves, acrescimos: doc.acrescimos, desconto: doc.desconto, incertos: doc.incertos, origem: doc.origem });
-    var novas = linhas.map(function (l, i) {
-      var p = probs[i].slice();
-      if (notas.length) p.push({ nivel: "info", msg: "Corrigido pelo que você ensinou: " + notas.join(", ") + "." });
-      return [Utilities.getUuid(), lote, arquivoId, nome, hash, docInfo, i, JSON.stringify(l), JSON.stringify(p), ceCor(p, !!duplicata), duplicata || "", false, false, new Date()];
-    });
-    sh.getRange(sh.getLastRow() + 1, 1, novas.length, CE_COL_PEND.length).setValues(novas);
-    return {
-      ok: true,
-      linhas: novas.length,
-      mensagem: (ehXml ? "XML lido" : "Texto reconhecido") + ": " + novas.length + " linha(s)" + (duplicata ? " — possível duplicata" : ""),
-    };
+    if (!partes.length || partes.length > 8) return { ok: false, mensagem: "Envie de 1 a 8 fotos por nota." };
+    return ceProcessarConteudo_(arq.nome, partes, arq.codigo || null);
   } catch (e) {
     return { ok: false, mensagem: e && e.message ? e.message : "Erro ao ler este arquivo." };
   }
@@ -324,23 +439,33 @@ function cePendentes() {
   });
 }
 
+/** Depois de uma correção: recalcula chaves de duplicata, avisos e cores do arquivo todo. */
 function ceRevalidarArquivo_(arquivoId) {
   var cfg = ceConfig_();
   var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
-  var linhas = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND).filter(function (p) { return p.arquivoId === arquivoId; });
+  var todas = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND);
+  var linhas = todas.filter(function (p) { return p.arquivoId === arquivoId; });
   if (!linhas.length) return;
   var info = ceJson_(linhas[0].doc, {});
   var vals = linhas.map(function (p) { return ceJson_(p.valores, {}); });
-  var probs = ceValidar(vals, { acrescimos: info.acrescimos, desconto: info.desconto, incertos: info.incertos || [] }, {
+  var idx = ceIndice_(cfg);
+  var reg = ceLerTabela_(CE_ABA_REGISTRO, CE_COL_REG).filter(function (r) { return !r.desfeito; });
+  info.chaves = ceChavesDocumento(vals[0]);
+  var duplicata = ceAcharDuplicata_(info.chaves, idx.chaves, ceChavesInternas_(todas, reg, arquivoId));
+  var probs = ceValidar(vals, { acrescimos: info.acrescimos, desconto: info.desconto, incertos: info.incertos || [], avisos: info.avisos || [] }, {
     hoje: ceHoje_(),
     granularidade: cfg.granularidade || "item",
     mapeados: cfg.mapeamento.filter(Boolean),
   });
+  var precos = ceAvisosPreco_(vals, idx.precos);
+  var c0 = CE_COL_PEND.indexOf("doc") + 1;
   linhas.forEach(function (p, i) {
-    var cor = ceCor(probs[i], !!p.duplicata);
-    var aprovada = p.aprovada === true && (cor !== "vermelho" || p.forcada === true);
-    sh.getRange(p._linha, CE_COL_PEND.indexOf("problemas") + 1, 1, 2).setValues([[JSON.stringify(probs[i]), cor]]);
-    sh.getRange(p._linha, CE_COL_PEND.indexOf("aprovada") + 1).setValue(aprovada);
+    var pr = probs[i].concat(precos[i]);
+    var cor = ceCor(pr, !!duplicata);
+    var forcada = p.forcada === true && cor === "vermelho";
+    var aprovada = p.aprovada === true && (cor !== "vermelho" || forcada);
+    sh.getRange(p._linha, c0).setValue(JSON.stringify(info));
+    sh.getRange(p._linha, CE_COL_PEND.indexOf("problemas") + 1, 1, 6).setValues([[JSON.stringify(pr), cor, duplicata || "", aprovada, forcada, p.criado]]);
   });
 }
 
@@ -350,7 +475,7 @@ function ceEditar(id, campo, valor) {
   var todas = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND);
   var alvo = todas.filter(function (p) { return p.id === id; })[0];
   if (!alvo) throw new Error("Linha não encontrada.");
-  var daNota = ["data", "fornecedor", "cnpj", "numero", "chave", "total_nota"].indexOf(campo) >= 0;
+  var daNota = CE_CAMPOS_NOTA.indexOf(campo) >= 0;
   var num = ["quantidade", "unitario", "total_item", "total_nota"].indexOf(campo) >= 0;
   var limpo = valor === null || String(valor).trim() === "" ? null : num ? ceNumero(valor) : campo === "data" ? ceData(valor) || String(valor).trim() : String(valor).trim();
   todas
@@ -359,12 +484,11 @@ function ceEditar(id, campo, valor) {
       var v = ceJson_(p.valores, {});
       var antes = v["_orig_" + campo] || v[campo];
       v[campo] = limpo;
-      // Remove o aviso de "lido do texto da imagem" deste campo: a usuária conferiu.
+      // A usuária conferiu este campo: sai o aviso de "lido do texto da imagem" e o do código.
       var info = ceJson_(p.doc, {});
-      if (info.incertos) {
-        info.incertos = info.incertos.filter(function (c) { return c !== campo; });
-        sh.getRange(p._linha, CE_COL_PEND.indexOf("doc") + 1).setValue(JSON.stringify(info));
-      }
+      info.incertos = (info.incertos || []).filter(function (c) { return c !== campo; });
+      info.avisos = (info.avisos || []).filter(function (a) { return a.campo !== campo; });
+      sh.getRange(p._linha, CE_COL_PEND.indexOf("doc") + 1).setValue(JSON.stringify(info));
       sh.getRange(p._linha, CE_COL_PEND.indexOf("valores") + 1).setValue(JSON.stringify(v));
       if (p.id === id && (campo === "descricao" || campo === "fornecedor") && antes && limpo && ceNormalizar(antes) !== ceNormalizar(limpo)) {
         ceAbaInterna_(CE_ABA_DEPARA, ["campo", "de", "para"]).appendRow([campo, ceNormalizar(antes), limpo]);
@@ -383,6 +507,7 @@ function ceAprovar(id, aprovada, forcar) {
   return cePendentes();
 }
 
+/** Só marca as caixinhas das verdes. Lançar continua exigindo o clique. */
 function ceAprovarVerdes() {
   var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
   ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND).forEach(function (p) {
@@ -405,7 +530,7 @@ function ceDescartarArquivo(arquivoId) {
 // ---------------------------------------------------------------- lançar (só acrescenta) e desfazer
 
 function ceLancar() {
-  var trava = LockService.getDocumentLock();
+  var trava = LockService.getDocumentLock() || LockService.getUserLock();
   if (!trava.tryLock(20000)) throw new Error("Já há um lançamento em andamento. Aguarde.");
   try {
     var cfg = ceConfig_();
@@ -449,7 +574,7 @@ function ceLancar() {
         var v = ceJson_(p.valores, {});
         if (campo === "lote") v.lote = lote;
         var cel = ceValorCelula(campo, v[campo]);
-        gravados[i][c] = cel instanceof Date ? ceData(cel) : cel;
+        gravados[i][c] = Object.prototype.toString.call(cel) === "[object Date]" ? ceData(cel) : cel;
         return [cel];
       });
       sh.getRange(depois + 1, c + 1, n, 1).setValues(coluna);
@@ -468,7 +593,8 @@ function ceLancar() {
 
     // 4) Registro (para rastrear e desfazer) e limpeza da revisão.
     var shReg = ceAbaInterna_(CE_ABA_REGISTRO, CE_COL_REG);
-    var usuario = Session.getActiveUser().getEmail() || "";
+    var usuario = "";
+    try { usuario = Session.getActiveUser().getEmail() || ""; } catch (e) { usuario = ""; }
     var agora = new Date();
     var reg = aprovadas.map(function (p, i) {
       return [lote, agora, usuario, cfg.aba, depois + 1 + i, JSON.stringify(gravados[i]), JSON.stringify(ceJson_(p.doc, {}).chaves || []), p.hash, p.arquivo, ""];
@@ -487,7 +613,7 @@ function ceLancar() {
 
 /** Remove da planilha SÓ as linhas do último lote, e só se ainda estão como foram gravadas. */
 function ceDesfazer() {
-  var trava = LockService.getDocumentLock();
+  var trava = LockService.getDocumentLock() || LockService.getUserLock();
   if (!trava.tryLock(20000)) throw new Error("Há outra operação em andamento. Aguarde.");
   try {
     var reg = ceLerTabela_(CE_ABA_REGISTRO, CE_COL_REG).filter(function (r) { return !r.desfeito; });
@@ -495,8 +621,9 @@ function ceDesfazer() {
     var lote = reg[reg.length - 1].lote;
     var doLote = reg.filter(function (r) { return r.lote === lote; });
     var sh = cePlanilha_().getSheetByName(doLote[0].aba);
+    if (!sh) throw new Error("A aba do lote não existe mais. Nada foi desfeito.");
     var ultCol = sh.getLastColumn();
-    var tela = sh.getRange(1, 1, sh.getLastRow(), ultCol).getDisplayValues();
+    var tela = sh.getRange(1, 1, Math.max(sh.getLastRow(), 1), ultCol).getDisplayValues();
     var confere = function (linha, gravado) {
       var l = tela[linha - 1];
       if (!l) return false;
@@ -536,4 +663,128 @@ function ceHistorico() {
     })
     .reverse()
     .slice(0, 30);
+}
+
+// ---------------------------------------------------------------- resumo do mês (só lê a planilha)
+
+function ceResumo(mes) {
+  var cfg = ceConfig_();
+  if (!cfg || !cfg.aba) throw new Error("Configure a planilha primeiro.");
+  if (!/^\d{4}-\d{2}$/.test(String(mes || ""))) mes = ceHoje_().slice(0, 7);
+  return ceResumir(ceRegistrosPlanilha_(cfg).registros, mes, cfg.granularidade);
+}
+
+// ---------------------------------------------------------------- automático: Gmail e pasta do Drive
+
+var CE_LIMITE_POR_VEZ = 15;
+var CE_TEMPO_MAX_MS = 4.5 * 60 * 1000;
+
+/** Liga/desliga a busca automática (uma vez por dia, de manhã). Tudo cai na revisão: nada é lançado sozinho. */
+function ceSalvarAutomacao(op) {
+  var cfg = ceConfig_();
+  if (!cfg || !cfg.aba) throw new Error("Configure a planilha primeiro.");
+  var auto = { gmail: !!op.gmail, marcador: String(op.marcador || "").trim().slice(0, 60), pasta: !!op.pasta, pastaId: (cfg.automacao || {}).pastaId || null };
+  if (auto.pasta && !auto.pastaId) {
+    var pasta = DriveApp.createFolder("Notas a lançar (Compras Express)");
+    auto.pastaId = pasta.getId();
+  }
+  cfg.automacao = auto;
+  ceGuardarConfig_(cfg);
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === "ceImportarAutomatico") ScriptApp.deleteTrigger(t);
+  });
+  if (auto.gmail || auto.pasta) ScriptApp.newTrigger("ceImportarAutomatico").timeBased().everyDays(1).atHour(7).create();
+  var est = ceEstado();
+  if (auto.pastaId) est.pastaUrl = "https://drive.google.com/drive/folders/" + auto.pastaId;
+  return est;
+}
+
+/** Anexos de uma mensagem (procura em todas as partes). */
+function ceAnexosGmail_(payload) {
+  var out = [];
+  var andar = function (p) {
+    if (!p) return;
+    if (p.filename && p.body && (p.body.attachmentId || p.body.data)) {
+      out.push({ nome: p.filename, anexoId: p.body.attachmentId || null, dados: p.body.attachmentId ? null : p.body.data, indice: out.length });
+    }
+    (p.parts || []).forEach(andar);
+  };
+  andar(payload);
+  return out;
+}
+
+function ceImportarAutomatico() {
+  try {
+    ceBuscarAgora();
+  } catch (e) {
+    PropertiesService.getUserProperties().setProperty("ce_ultima_importacao", JSON.stringify({ quando: new Date().toISOString(), erro: e && e.message ? e.message : String(e) }));
+  }
+}
+
+/** Busca agora no Gmail e na pasta. Cada anexo/arquivo é lido uma vez só (anotado em CE_Importados). */
+function ceBuscarAgora() {
+  var cfg = ceConfig_();
+  if (!cfg || !cfg.aba) throw new Error("Configure a planilha primeiro.");
+  var auto = cfg.automacao || {};
+  var inicio = Date.now();
+  var vistos = {};
+  ceLerTabela_(CE_ABA_IMPORTADOS, CE_COL_IMP).forEach(function (r) { vistos[r.origem + "|" + r.id] = 1; });
+  var shImp = ceAbaInterna_(CE_ABA_IMPORTADOS, CE_COL_IMP);
+  var res = { quando: new Date().toISOString(), lidos: 0, linhas: 0, problemas: 0, restam: false, detalhes: [] };
+  var registrar = function (origem, id, nome, r) {
+    shImp.appendRow([origem, id, new Date(), r.ok ? "ok" : r.mensagem]);
+    vistos[origem + "|" + id] = 1;
+    res.lidos++;
+    if (r.ok) res.linhas += r.linhas;
+    else if (!r.repetido) res.problemas++;
+    res.detalhes.push((r.ok ? "✅ " : r.repetido ? "↩️ " : "⚠️ ") + nome + ": " + r.mensagem);
+  };
+  var processar = function (origem, id, nome, blob) {
+    var r;
+    try {
+      r = ceProcessarConteudo_(nome, [{ bytes: blob.getBytes(), mime: blob.getContentType() }], null);
+    } catch (e) {
+      r = { ok: false, mensagem: e && e.message ? e.message : "Erro ao ler." };
+    }
+    registrar(origem, id, nome, r);
+  };
+  var podeMais = function () {
+    if (res.lidos >= CE_LIMITE_POR_VEZ || Date.now() - inicio > CE_TEMPO_MAX_MS) { res.restam = true; return false; }
+    return true;
+  };
+
+  if (auto.gmail) {
+    if (typeof Gmail === "undefined") throw new Error("Falta ativar o serviço “Gmail API” no Apps Script (veja o guia).");
+    // Só leitura. Sem marcador: só anexos XML dos últimos 30 dias. Com marcador: XML e PDF com aquele marcador.
+    var q = auto.marcador ? 'label:"' + auto.marcador.replace(/"/g, "") + '" has:attachment newer_than:60d' : "has:attachment filename:xml newer_than:30d";
+    var lista = Gmail.Users.Messages.list("me", { q: q, maxResults: 50 }).messages || [];
+    for (var i = 0; i < lista.length && podeMais(); i++) {
+      var msg = Gmail.Users.Messages.get("me", lista[i].id);
+      var anexos = ceAnexosGmail_(msg.payload);
+      for (var k = 0; k < anexos.length && podeMais(); k++) {
+        var nome = anexos[k].nome;
+        var ehXml = /\.xml$/i.test(nome);
+        var ehPdf = /\.pdf$/i.test(nome);
+        if (!ehXml && !(ehPdf && auto.marcador)) continue;
+        var id = msg.id + ":" + anexos[k].indice;
+        if (vistos["gmail|" + id]) continue;
+        var dados = anexos[k].dados || Gmail.Users.Messages.Attachments.get("me", msg.id, anexos[k].anexoId).data;
+        processar("gmail", id, nome, Utilities.newBlob(Utilities.base64DecodeWebSafe(dados), ehXml ? "text/xml" : "application/pdf", nome));
+      }
+    }
+  }
+
+  if (auto.pasta && auto.pastaId) {
+    var arquivos = DriveApp.getFolderById(auto.pastaId).getFiles();
+    while (arquivos.hasNext() && podeMais()) {
+      var f = arquivos.next();
+      if (vistos["pasta|" + f.getId()]) continue;
+      if (!/\.(xml|pdf|jpe?g|png|webp|heic)$/i.test(f.getName()) && !/^image\/|pdf|xml/.test(f.getMimeType())) continue;
+      processar("pasta", f.getId(), f.getName(), f.getBlob());
+    }
+  }
+
+  res.detalhes = res.detalhes.slice(-20);
+  PropertiesService.getUserProperties().setProperty("ce_ultima_importacao", JSON.stringify(res));
+  return res;
 }

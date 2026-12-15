@@ -8,17 +8,20 @@
     <style>
       :root {
         --fundo: #f1f5f9; --cartao: #fff; --texto: #0f172a; --suave: #475569; --borda: #cbd5e1;
-        --azul: #1e40af; --verde: #15803d; --verde-f: #dcfce7; --amarelo: #a16207; --amarelo-f: #fef9c3;
-        --vermelho: #b91c1c; --vermelho-f: #fee2e2;
+        --azul: #1e40af; --azul-f: #dbeafe; --verde: #15803d; --verde-f: #dcfce7; --amarelo: #a16207; --amarelo-f: #fef9c3;
+        --vermelho: #b91c1c; --vermelho-f: #fee2e2; --barra: #2563eb;
       }
       * { box-sizing: border-box; }
       body { margin: 0; font: 17px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--fundo); color: var(--texto); }
-      header { background: var(--azul); color: #fff; padding: 14px 16px; position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 8px; }
-      header h1 { font-size: 1.2rem; margin: 0; flex: 1; }
-      header button { background: rgba(255,255,255,.15); color: #fff; border: 0; border-radius: 10px; padding: 8px 12px; font-size: .95rem; }
+      header { background: var(--azul); color: #fff; padding: 12px 16px; position: sticky; top: 0; z-index: 5; }
+      header h1 { font-size: 1.15rem; margin: 0 auto; max-width: 728px; cursor: pointer; }
+      header nav { display: flex; gap: 8px; max-width: 728px; margin: 10px auto 0; }
+      header nav.oculto { display: none; }
+      header button { flex: 1; background: rgba(255,255,255,.15); color: #fff; border: 0; border-radius: 10px; padding: 10px 6px; font-size: .95rem; }
       main { max-width: 760px; margin: 0 auto; padding: 16px 16px 120px; }
       .cartao { background: var(--cartao); border-radius: 16px; padding: 16px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
       h2 { font-size: 1.15rem; margin: 0 0 10px; }
+      h3 { font-size: 1rem; margin: 14px 0 6px; }
       p { margin: 6px 0; }
       .suave { color: var(--suave); font-size: .95rem; }
       .botao { display: block; width: 100%; border: 0; border-radius: 14px; padding: 16px; font-size: 1.1rem; font-weight: 600; background: var(--azul); color: #fff; margin: 8px 0; text-align: center; }
@@ -26,6 +29,8 @@
       .botao.verde { background: var(--verde); }
       .botao.vermelho { background: var(--vermelho); }
       .botao:disabled { opacity: .5; }
+      .lado { display: flex; gap: 8px; }
+      .lado .botao { flex: 1; }
       label.campo { display: block; margin: 10px 0 2px; font-size: .9rem; color: var(--suave); }
       input, select { width: 100%; font-size: 1rem; padding: 12px; border: 1px solid var(--borda); border-radius: 10px; background: #fff; color: var(--texto); }
       input.aviso { border-color: var(--amarelo); background: var(--amarelo-f); }
@@ -40,35 +45,66 @@
       .selo.vermelho { background: var(--vermelho-f); color: var(--vermelho); }
       .msg { border-radius: 12px; padding: 12px; margin: 8px 0; }
       .msg.ok { background: var(--verde-f); }
+      .msg.info { background: var(--azul-f); }
       .msg.atencao { background: var(--amarelo-f); }
       .msg.erro { background: var(--vermelho-f); }
       ul.probs { margin: 6px 0; padding-left: 20px; font-size: .95rem; }
       .grade { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
       .grade .inteira { grid-column: 1 / -1; }
-      .aprovar { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-weight: 600; }
-      .aprovar input { width: 28px; height: 28px; }
+      .marcar { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-weight: 600; }
+      .marcar input { width: 28px; height: 28px; flex: none; }
       .barra { position: fixed; left: 0; right: 0; bottom: 0; background: #fff; border-top: 1px solid var(--borda); padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); }
       .barra .botao { max-width: 728px; margin: 0 auto; }
       .linha-arq { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid #e2e8f0; font-size: .95rem; }
+      .linha-arq span:first-child { overflow-wrap: anywhere; }
       .oculto { display: none !important; }
-      details summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
       table { width: 100%; border-collapse: collapse; font-size: .95rem; }
       td, th { text-align: left; padding: 6px 4px; border-bottom: 1px solid #e2e8f0; }
+      td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+      .numero-grande { font-size: 2rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+      /* Barras do resumo: um tom, finas, valor na ponta. */
+      .barras { list-style: none; padding: 0; margin: 4px 0; }
+      .barras li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; margin: 8px 0; font-size: .95rem; }
+      .barras .nome { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .barras .valor { font-variant-numeric: tabular-nums; font-weight: 600; }
+      .barras .trilho { grid-column: 1 / -1; height: 8px; border-radius: 4px; background: #e2e8f0; }
+      .barras .cheio { height: 8px; border-radius: 4px; background: var(--barra); }
+      .miniaturas { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+      .miniaturas img { width: 64px; height: 84px; object-fit: cover; border-radius: 8px; border: 1px solid var(--borda); }
+      details summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
     </style>
   </head>
   <body>
     <header>
-      <h1>🧾 Compras Express</h1>
-      <button id="bt-config" class="oculto" onclick="mostrarConfig()">Planilha</button>
-      <button id="bt-hist" class="oculto" onclick="mostrarHistorico()">Histórico</button>
+      <h1 onclick="mostrarPrincipal()">🧾 Compras Express</h1>
+      <nav id="menu" class="oculto" aria-label="Menu">
+        <button onclick="mostrarResumo()">📊 Resumo</button>
+        <button onclick="mostrarHistorico()">🕘 Histórico</button>
+        <button onclick="mostrarAjustes()">⚙️ Ajustes</button>
+      </nav>
     </header>
     <main>
       <div id="carregando" class="cartao">Abrindo…</div>
       <div id="avisos"></div>
+      <div id="fila-offline" class="msg atencao oculto"></div>
+      <div id="diagnostico"></div>
+
+      <!-- Primeira vez com o link único: qual é a sua planilha? -->
+      <section id="tela-planilha" class="oculto">
+        <div class="cartao">
+          <h2>Qual é a sua planilha de compras?</h2>
+          <p class="suave">Abra a planilha no Google Planilhas, copie o endereço (o link) e cole aqui.</p>
+          <input id="pl-link" placeholder="https://docs.google.com/spreadsheets/d/…" autocomplete="off" />
+          <button class="botao" onclick="escolherPlanilha()">Usar esta planilha</button>
+          <button class="botao sec oculto" id="pl-voltar" onclick="usarEstaPlanilha()">Usar a planilha onde o app foi instalado</button>
+          <p class="suave">O app só acrescenta linhas. Nunca apaga nem muda o que já está lá.</p>
+        </div>
+      </section>
 
       <!-- Configuração: só na primeira vez -->
       <section id="tela-config" class="oculto">
         <div class="cartao">
+          <p class="suave" id="cfg-planilha"></p>
           <h2>1. Em qual aba ficam as compras?</h2>
           <select id="cfg-aba" onchange="lerCabecalho()"></select>
           <label class="campo">Cada linha da planilha é…</label>
@@ -79,20 +115,40 @@
         </div>
         <div class="cartao" id="cfg-colunas"></div>
         <button class="botao" onclick="salvarConfig()">Salvar e começar</button>
+        <button class="botao sec" onclick="trocarPlanilha()">Usar outra planilha</button>
       </section>
 
       <!-- Tela principal -->
       <section id="tela-principal" class="oculto">
         <div class="cartao">
           <h2>Enviar notas</h2>
-          <p class="suave">Foto da nota, print da tela, PDF ou XML. Pode mandar vários de uma vez.</p>
-          <button class="botao" onclick="document.getElementById('in-camera').click()">📷 Tirar foto</button>
-          <button class="botao sec" onclick="document.getElementById('in-arquivos').click()">📁 Escolher arquivos</button>
-          <input id="in-camera" type="file" accept="image/*" capture="environment" class="oculto" onchange="enviar(this)" />
-          <input id="in-arquivos" type="file" multiple accept="image/*,application/pdf,.pdf,.xml,text/xml,application/xml" class="oculto" onchange="enviar(this)" />
+          <p class="suave">Foto da nota, print, PDF ou XML. Pode mandar vários de uma vez.</p>
+          <button class="botao" onclick="$('in-camera').click()">📷 Tirar foto</button>
+          <button class="botao sec" onclick="$('in-arquivos').click()">📁 Escolher arquivos</button>
+          <label class="marcar"><input type="checkbox" id="juntar" onchange="desenharBandeja()" /> As próximas fotos são da MESMA nota (nota comprida)</label>
+          <input id="in-camera" type="file" accept="image/*" capture="environment" class="oculto" onchange="receber(this)" />
+          <input id="in-arquivos" type="file" multiple accept="image/*,application/pdf,.pdf,.xml,text/xml,application/xml" class="oculto" onchange="receber(this)" />
+          <div id="bandeja" class="oculto">
+            <p><b>Nota em várias fotos:</b> <span id="bandeja-n"></span></p>
+            <div class="miniaturas" id="bandeja-fotos"></div>
+            <div class="lado">
+              <button class="botao sec" onclick="$('in-camera').click()">📷 Mais uma parte</button>
+              <button class="botao" onclick="lerBandeja()">Ler esta nota</button>
+            </div>
+            <button class="botao sec" onclick="limparBandeja()">Cancelar estas fotos</button>
+          </div>
           <div id="progresso"></div>
         </div>
         <div id="revisao"></div>
+      </section>
+
+      <section id="tela-resumo" class="oculto">
+        <div class="cartao">
+          <h2>Resumo do mês</h2>
+          <input type="month" id="rs-mes" onchange="carregarResumo()" />
+          <div id="rs-conteudo"><p class="suave">Carregando…</p></div>
+          <p class="suave">Lido direto da sua planilha. Nada é alterado.</p>
+        </div>
       </section>
 
       <section id="tela-historico" class="oculto">
@@ -101,7 +157,28 @@
           <div id="hist-lista"></div>
           <button class="botao vermelho" id="bt-desfazer" onclick="desfazer()">Desfazer o último lote</button>
           <p class="suave">Só apaga as linhas que o app criou e que ninguém mudou depois.</p>
-          <button class="botao sec" onclick="mostrarPrincipal()">Voltar</button>
+        </div>
+      </section>
+
+      <section id="tela-ajustes" class="oculto">
+        <div class="cartao">
+          <h2>Buscar notas sozinho</h2>
+          <p class="suave">Uma vez por dia, de manhã, o app procura notas novas e coloca na revisão. <b>Nada é lançado sem você conferir.</b></p>
+          <label class="marcar"><input type="checkbox" id="au-gmail" /> Procurar XML de notas no meu Gmail</label>
+          <label class="campo" for="au-marcador">Marcador do Gmail (opcional)</label>
+          <input id="au-marcador" placeholder="Ex.: Notas" autocomplete="off" />
+          <p class="suave">Sem marcador: só anexos XML dos últimos 30 dias. Com marcador: XML e PDF dos e-mails com esse marcador.</p>
+          <label class="marcar"><input type="checkbox" id="au-pasta" /> Ler a pasta “Notas a lançar” do meu Google Drive</label>
+          <p class="suave" id="au-pasta-link"></p>
+          <button class="botao" onclick="salvarAutomacao()">Salvar</button>
+          <button class="botao sec" id="bt-buscar" onclick="buscarAgora()">Buscar agora</button>
+          <div id="au-ultima"></div>
+        </div>
+        <div class="cartao">
+          <h2>Planilha</h2>
+          <p id="aj-planilha" class="suave"></p>
+          <button class="botao sec" onclick="mostrarConfig()">Mudar colunas ou aba</button>
+          <button class="botao sec" onclick="trocarPlanilha()">Usar outra planilha</button>
         </div>
       </section>
     </main>
@@ -110,11 +187,12 @@
     </div>
 
     <script>
-      var estado = null, pendentes = [], cabecalho = null, ocupado = false;
+      var estado = null, pendentes = [], cabecalho = null, ocupado = false, bandeja = [];
       var ROTULOS = {};
       var CAMPOS_NOTA = ["data", "fornecedor", "cnpj", "numero", "total_nota"];
       var CAMPOS_ITEM = ["descricao", "quantidade", "unidade", "unitario", "total_item", "categoria"];
       var NUMERICOS = ["quantidade", "unitario", "total_item", "total_nota"];
+      var TELAS = ["carregando", "tela-planilha", "tela-config", "tela-principal", "tela-resumo", "tela-historico", "tela-ajustes"];
 
       function $(id) { return document.getElementById(id); }
       function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
@@ -124,6 +202,9 @@
           var r = google.script.run.withSuccessHandler(ok).withFailureHandler(function (e) { falha(e); });
           r[fn].apply(r, args);
         });
+      }
+      function semInternet(e) {
+        return navigator.onLine === false || /network|conex|HTTP 0|failed to fetch|timeout/i.test((e && e.message) || String(e || ""));
       }
       function aviso(texto, tipo) {
         var d = document.createElement("div");
@@ -135,29 +216,74 @@
       }
       function erro(e) { aviso((e && e.message) || String(e), "erro"); }
       function telas(qual) {
-        ["tela-config", "tela-principal", "tela-historico", "carregando"].forEach(function (t) { $(t).classList.toggle("oculto", t !== qual); });
-        $("bt-config").classList.toggle("oculto", !estado || !estado.configurado);
-        $("bt-hist").classList.toggle("oculto", !estado || !estado.configurado);
+        TELAS.forEach(function (t) { $(t).classList.toggle("oculto", t !== qual); });
+        var pronto = !!(estado && estado.configurado);
+        $("menu").classList.toggle("oculto", !pronto);
         $("barra").classList.toggle("oculto", qual !== "tela-principal" || !pendentes.length);
       }
       function brl(n) { return n == null || n === "" ? "" : Number(n).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+      function moeda(n) { return "R$ " + brl(n || 0); }
       function dataBR(v) { var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v || ""); return m ? m[3] + "/" + m[2] + "/" + m[1] : v || ""; }
+      function nomeMes(m) {
+        var n = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+        return n[+m.slice(5, 7) - 1] + "/" + m.slice(2, 4);
+      }
 
       // ------------------------------------------------ início
       function iniciar() {
         chamar("ceEstado").then(function (e) {
-          estado = e;
-          e.campos.forEach(function (c) { ROTULOS[c[0]] = c[1]; });
-          if (!e.configurado) mostrarConfig();
+          aplicarEstado(e);
+          if (e.precisaPlanilha) mostrarPlanilha();
+          else if (!e.configurado) mostrarConfig();
           else mostrarPrincipal();
-        }).catch(erro);
+          enviarFila();
+        }).catch(function (e) {
+          $("carregando").textContent = semInternet(e) ? "Sem internet. Abra de novo quando tiver sinal." : (e && e.message) || String(e);
+        });
+      }
+      function aplicarEstado(e) {
+        estado = e;
+        (e.campos || []).forEach(function (c) { ROTULOS[c[0]] = c[1]; });
+        desenharDiagnostico();
+      }
+      // Assistente: explica o que falta, em vez de dar erro.
+      function desenharDiagnostico() {
+        var d = estado && estado.diagnostico;
+        var html = "";
+        if (d && !d.driveApi) {
+          html += "<div class='cartao'><h2>⚠️ Falta um passo para ler fotos e PDFs</h2>" +
+            "<p>Notas em <b>XML</b> já funcionam. Para fotos, prints e PDFs, peça a quem instalou para fazer isto (uma vez só):</p>" +
+            "<ol><li>Na planilha: <b>Extensões → Apps Script</b>.</li><li>À esquerda, em <b>Serviços</b>, clique no <b>+</b>.</li>" +
+            "<li>Escolha <b>Drive API</b> e clique em <b>Adicionar</b>.</li><li>Clique em <b>Salvar</b> e abra este app de novo.</li></ol></div>";
+        }
+        if (d && !d.publicado && !estado.linkUnico) {
+          html += "<div class='msg info'>Para usar no celular, falta publicar: no Apps Script, <b>Implantar → Nova implantação → App da Web</b> (veja o guia).</div>";
+        }
+        $("diagnostico").innerHTML = html;
+      }
+
+      // ------------------------------------------------ escolher planilha
+      function mostrarPlanilha() {
+        $("pl-voltar").classList.toggle("oculto", !!(estado && estado.linkUnico));
+        telas("tela-planilha");
+      }
+      function trocarPlanilha() { mostrarPlanilha(); }
+      function escolherPlanilha() {
+        var link = $("pl-link").value.trim();
+        if (!link) return aviso("Cole o link da planilha.", "atencao");
+        chamar("ceEscolherPlanilha", link).then(function (e) { aplicarEstado(e); aviso("Planilha “" + e.planilha + "” conectada."); mostrarConfig(); }).catch(erro);
+      }
+      function usarEstaPlanilha() {
+        chamar("ceEscolherPlanilha", "").then(function (e) { aplicarEstado(e); mostrarConfig(); }).catch(erro);
       }
 
       // ------------------------------------------------ configuração
       function mostrarConfig() {
+        if (!estado.abas) return mostrarPlanilha();
         var sel = $("cfg-aba");
         sel.innerHTML = estado.abas.map(function (a) { return "<option>" + esc(a) + "</option>"; }).join("");
-        if (estado.config) { sel.value = estado.config.aba; $("cfg-gran").value = estado.config.granularidade || "item"; }
+        if (estado.config && estado.config.aba && estado.abas.indexOf(estado.config.aba) >= 0) { sel.value = estado.config.aba; $("cfg-gran").value = estado.config.granularidade || "item"; }
+        $("cfg-planilha").textContent = "Planilha: " + estado.planilha;
         telas("tela-config");
         lerCabecalho();
       }
@@ -189,10 +315,10 @@
         chamar("ceSalvarConfig", {
           aba: $("cfg-aba").value, granularidade: $("cfg-gran").value, linhaCabecalho: cabecalho.linhaCabecalho,
           mapeamento: mapa, colunasFormula: cabecalho.colunasFormula,
-        }).then(function (e) { estado = e; aviso("Planilha configurada!"); mostrarPrincipal(); }).catch(erro);
+        }).then(function (e) { aplicarEstado(e); aviso("Planilha configurada!"); mostrarPrincipal(); }).catch(erro);
       }
 
-      // ------------------------------------------------ envio
+      // ------------------------------------------------ preparar arquivos no celular
       function lerBase64(arquivo) {
         return new Promise(function (ok, falha) {
           var r = new FileReader();
@@ -201,44 +327,206 @@
           r.readAsDataURL(arquivo);
         });
       }
-      // Fotos grandes do celular são reduzidas (fica mais rápido e o OCR lê igual).
-      function reduzirImagem(arquivo) {
+      function carregarImagem(arquivo) {
         return new Promise(function (ok) {
-          if (!/^image\/(jpeg|png|webp)/.test(arquivo.type)) return ok(null);
           var img = new Image();
-          img.onload = function () {
-            var max = 2200, esc = Math.min(1, max / Math.max(img.width, img.height));
-            var c = document.createElement("canvas");
-            c.width = Math.round(img.width * esc); c.height = Math.round(img.height * esc);
-            c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-            URL.revokeObjectURL(img.src);
-            ok(c.toDataURL("image/jpeg", 0.88).split(",")[1]);
-          };
+          img.onload = function () { ok(img); };
           img.onerror = function () { ok(null); };
           img.src = URL.createObjectURL(arquivo);
         });
       }
-      async function enviar(input) {
+      /**
+       * Melhora a foto para o reconhecimento de texto: reduz (máx. 2200 px), passa para tons de cinza
+       * e estica o contraste (o papel fica branco e a tinta, escura). Não muda nenhum número.
+       */
+      function melhorarImagem(img) {
+        var max = 2200, f = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        var c = document.createElement("canvas");
+        c.width = Math.round(img.naturalWidth * f); c.height = Math.round(img.naturalHeight * f);
+        var ctx = c.getContext("2d");
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        try {
+          var d = ctx.getImageData(0, 0, c.width, c.height), px = d.data, hist = new Array(256).fill(0), n = px.length / 4;
+          for (var i = 0; i < px.length; i += 4) {
+            var y = Math.round(0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]);
+            px[i] = y; hist[y]++;
+          }
+          var baixo = 0, alto = 255, soma = 0;
+          for (var b = 0; b < 256; b++) { soma += hist[b]; if (soma > n * 0.02) { baixo = b; break; } }
+          soma = 0;
+          for (var t = 255; t >= 0; t--) { soma += hist[t]; if (soma > n * 0.02) { alto = t; break; } }
+          var faixa = Math.max(1, alto - baixo);
+          for (var j = 0; j < px.length; j += 4) {
+            var v = Math.max(0, Math.min(255, Math.round(((px[j] - baixo) * 255) / faixa)));
+            px[j] = px[j + 1] = px[j + 2] = v;
+          }
+          ctx.putImageData(d, 0, 0);
+        } catch (e) { /* se o navegador não deixar, vai a foto só reduzida */ }
+        return c.toDataURL("image/jpeg", 0.88).split(",")[1];
+      }
+      // Código de barras da DANFE ou QR Code do cupom: a chave de acesso sai exata.
+      var zxingCarregando = null;
+      function carregarZxing() {
+        if (window.ZXing) return Promise.resolve(window.ZXing);
+        if (!zxingCarregando) {
+          zxingCarregando = new Promise(function (ok) {
+            var s = document.createElement("script");
+            s.src = "https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js";
+            s.onload = function () { ok(window.ZXing || null); };
+            s.onerror = function () { ok(null); };
+            document.head.appendChild(s);
+          });
+        }
+        return zxingCarregando;
+      }
+      function comPrazo(p, ms) { return Promise.race([p, new Promise(function (ok) { setTimeout(function () { ok(null); }, ms); })]); }
+      async function lerCodigo(img) {
+        try {
+          if ("BarcodeDetector" in window) {
+            var det = new BarcodeDetector({ formats: ["qr_code", "code_128", "itf"] });
+            var achados = await comPrazo(det.detect(img), 6000);
+            var bom = (achados || []).map(function (a) { return a.rawValue; }).filter(function (v) { return /\d{44}|p=|chNFe/i.test(String(v).replace(/\s/g, "")); })[0];
+            if (bom) return bom;
+            if (achados) return null;
+          }
+          var Z = await comPrazo(carregarZxing(), 8000);
+          if (!Z) return null;
+          var dicas = new Map();
+          dicas.set(Z.DecodeHintType.POSSIBLE_FORMATS, [Z.BarcodeFormat.QR_CODE, Z.BarcodeFormat.CODE_128, Z.BarcodeFormat.ITF]);
+          dicas.set(Z.DecodeHintType.TRY_HARDER, true);
+          var leitor = new Z.BrowserMultiFormatReader(dicas);
+          var r = await comPrazo(leitor.decodeFromImageElement(img).catch(function () { return null; }), 8000);
+          return r ? r.getText() : null;
+        } catch (e) {
+          return null;
+        }
+      }
+      async function prepararImagem(arquivo) {
+        var img = await carregarImagem(arquivo);
+        if (!img) return { mime: arquivo.type, base64: await lerBase64(arquivo), codigo: null };
+        var codigo = await lerCodigo(img);
+        var base64 = melhorarImagem(img);
+        URL.revokeObjectURL(img.src);
+        return { mime: "image/jpeg", base64: base64, codigo: codigo };
+      }
+      function ehImagem(a) { return /^image\/(jpeg|png|webp|gif|bmp)/.test(a.type) || /\.(jpe?g|png|webp)$/i.test(a.name || ""); }
+
+      // ------------------------------------------------ fila sem internet (guardada só neste celular)
+      function abrirBanco() {
+        return new Promise(function (ok, falha) {
+          try {
+            var r = indexedDB.open("compras-express", 1);
+            r.onupgradeneeded = function () { r.result.createObjectStore("fila", { keyPath: "id", autoIncrement: true }); };
+            r.onsuccess = function () { ok(r.result); };
+            r.onerror = function () { falha(r.error); };
+          } catch (e) { falha(e); }
+        });
+      }
+      function naFila(op, valor) {
+        return abrirBanco().then(function (db) {
+          return new Promise(function (ok, falha) {
+            var tx = db.transaction("fila", "readwrite"), st = tx.objectStore("fila"), req;
+            if (op === "por") req = st.add(valor);
+            else if (op === "tirar") req = st.delete(valor);
+            else req = st.getAll();
+            req.onsuccess = function () { ok(req.result); };
+            req.onerror = function () { falha(req.error); };
+          });
+        });
+      }
+      function mostrarFila() {
+        naFila("todos").then(function (itens) {
+          var n = itens.length;
+          $("fila-offline").classList.toggle("oculto", !n);
+          $("fila-offline").textContent = n + " nota(s) esperando internet. Elas são enviadas sozinhas quando o sinal voltar (deixe o app aberto).";
+        }).catch(function () {});
+      }
+      var enviandoFila = false;
+      async function enviarFila() {
+        if (enviandoFila || navigator.onLine === false || !(estado && estado.configurado)) return mostrarFila();
+        enviandoFila = true;
+        try {
+          var itens = await naFila("todos");
+          for (var i = 0; i < itens.length; i++) {
+            try {
+              var r = await chamar("ceProcessar", itens[i].pacote);
+              await naFila("tirar", itens[i].id);
+              aviso((r.ok ? "✅ " : "⚠️ ") + itens[i].pacote.nome + ": " + r.mensagem, r.ok ? "ok" : "atencao");
+            } catch (e) {
+              if (semInternet(e)) break;
+              await naFila("tirar", itens[i].id);
+              erro(e);
+            }
+          }
+          if (itens.length) carregarRevisao();
+        } catch (e) { /* sem armazenamento local neste navegador */ }
+        enviandoFila = false;
+        mostrarFila();
+      }
+      window.addEventListener("online", enviarFila);
+
+      async function mandar(pacote, linha) {
+        try {
+          if (navigator.onLine === false) throw new Error("NetworkError");
+          var r = await chamar("ceProcessar", pacote);
+          linha.lastChild.textContent = (r.ok ? "✅ " : r.repetido ? "↩️ " : "⚠️ ") + r.mensagem;
+        } catch (e) {
+          if (semInternet(e)) {
+            try {
+              await naFila("por", { pacote: pacote, criado: Date.now() });
+              linha.lastChild.textContent = "📶 sem internet: guardada, vai sozinha depois";
+            } catch (e2) {
+              linha.lastChild.textContent = "⚠️ Sem internet. Envie de novo quando tiver sinal.";
+            }
+            mostrarFila();
+          } else {
+            linha.lastChild.textContent = "⚠️ " + ((e && e.message) || e);
+          }
+        }
+      }
+      function linhaProgresso(nome) {
+        var linha = document.createElement("div");
+        linha.className = "linha-arq";
+        linha.innerHTML = "<span>" + esc(nome) + "</span><span>⏳ lendo…</span>";
+        $("progresso").appendChild(linha);
+        return linha;
+      }
+
+      // ------------------------------------------------ envio
+      async function receber(input) {
         var arquivos = Array.prototype.slice.call(input.files || []);
         input.value = "";
-        if (!arquivos.length || ocupado) return;
+        if (!arquivos.length) return;
+        if ($("juntar").checked) {
+          arquivos.filter(ehImagem).forEach(function (a) { bandeja.push(a); });
+          if (arquivos.some(function (a) { return !ehImagem(a); })) aviso("Para juntar, use só fotos. PDF e XML vão um por um.", "atencao");
+          desenharBandeja();
+          var resto = arquivos.filter(function (a) { return !ehImagem(a); });
+          if (resto.length) enviar(resto);
+          return;
+        }
+        enviar(arquivos);
+      }
+      async function enviar(arquivos) {
+        if (ocupado) return aviso("Espere terminar os arquivos anteriores.", "atencao");
         ocupado = true;
-        var prog = $("progresso");
-        prog.innerHTML = "";
+        $("progresso").innerHTML = "";
         for (var i = 0; i < arquivos.length; i++) {
           var a = arquivos[i];
-          var linha = document.createElement("div");
-          linha.className = "linha-arq";
-          linha.innerHTML = "<span>" + esc(a.name || "foto") + "</span><span>⏳ lendo…</span>";
-          prog.appendChild(linha);
+          var nome = a.name || "foto-" + Date.now() + ".jpg";
+          var linha = linhaProgresso(nome);
           try {
             if (a.size > 20 * 1024 * 1024) throw new Error("Arquivo grande demais (máx. 20 MB).");
-            var reduzida = await reduzirImagem(a);
-            var b64 = reduzida || (await lerBase64(a));
-            var nome = a.name || "foto-" + Date.now() + ".jpg";
-            if (reduzida) nome = nome.replace(/\.(png|webp|jpe?g)$/i, "") + ".jpg";
-            var r = await chamar("ceProcessar", { nome: nome, mime: reduzida ? "image/jpeg" : a.type, base64: b64 });
-            linha.lastChild.textContent = (r.ok ? "✅ " : r.repetido ? "↩️ " : "⚠️ ") + r.mensagem;
+            var pacote;
+            if (ehImagem(a)) {
+              linha.lastChild.textContent = "🔎 procurando código de barras…";
+              var p = await prepararImagem(a);
+              pacote = { nome: nome.replace(/\.(png|webp|jpe?g|gif|bmp)$/i, "") + ".jpg", mime: p.mime, base64: p.base64, codigo: p.codigo };
+              linha.lastChild.textContent = p.codigo ? "✅ código lido; enviando…" : "⏳ lendo o texto…";
+            } else {
+              pacote = { nome: nome, mime: a.type, base64: await lerBase64(a) };
+            }
+            await mandar(pacote, linha);
           } catch (e) {
             linha.lastChild.textContent = "⚠️ " + ((e && e.message) || e);
           }
@@ -246,11 +534,52 @@
         ocupado = false;
         carregarRevisao();
       }
+      function desenharBandeja() {
+        var ligado = $("juntar").checked;
+        $("bandeja").classList.toggle("oculto", !ligado || !bandeja.length);
+        $("bandeja-n").textContent = bandeja.length + " foto(s)";
+        $("bandeja-fotos").innerHTML = "";
+        bandeja.forEach(function (a) {
+          var img = document.createElement("img");
+          img.alt = "Parte da nota";
+          img.src = URL.createObjectURL(a);
+          $("bandeja-fotos").appendChild(img);
+        });
+      }
+      function limparBandeja() { bandeja = []; desenharBandeja(); }
+      async function lerBandeja() {
+        if (!bandeja.length) return;
+        if (bandeja.length > 8) return aviso("No máximo 8 fotos por nota.", "atencao");
+        if (ocupado) return aviso("Espere terminar os arquivos anteriores.", "atencao");
+        ocupado = true;
+        var fotos = bandeja.slice();
+        limparBandeja();
+        $("juntar").checked = false;
+        $("progresso").innerHTML = "";
+        var linha = linhaProgresso("Nota em " + fotos.length + " fotos");
+        try {
+          var partes = [], codigo = null;
+          for (var i = 0; i < fotos.length; i++) {
+            var p = await prepararImagem(fotos[i]);
+            partes.push({ mime: p.mime, base64: p.base64 });
+            codigo = codigo || p.codigo;
+          }
+          await mandar({ nome: "nota-" + fotos.length + "-fotos-" + Date.now() + ".jpg", partes: partes, codigo: codigo }, linha);
+        } catch (e) {
+          linha.lastChild.textContent = "⚠️ " + ((e && e.message) || e);
+        }
+        ocupado = false;
+        carregarRevisao();
+      }
 
       // ------------------------------------------------ revisão
-      function mostrarPrincipal() { telas("tela-principal"); carregarRevisao(); }
+      function mostrarPrincipal() {
+        if (!estado || !estado.configurado) return;
+        telas("tela-principal");
+        carregarRevisao();
+      }
       function carregarRevisao() {
-        chamar("cePendentes").then(function (p) { pendentes = p; desenhar(); }).catch(erro);
+        chamar("cePendentes").then(function (p) { pendentes = p; desenhar(); }).catch(function (e) { if (!semInternet(e)) erro(e); });
       }
       function campoInput(linha, campo, probs) {
         var p = probs.filter(function (x) { return x.campo === campo && x.nivel !== "info"; });
@@ -287,7 +616,7 @@
             if (l.cor === "vermelho" && !l.aprovada) {
               html += "<button class='botao sec' onclick=\"forcar('" + l.id + "')\">Lançar mesmo assim</button>";
             } else {
-              html += "<label class='aprovar'><input type='checkbox' " + (l.aprovada ? "checked" : "") + " onchange=\"aprovar('" + l.id + "',this.checked)\" /> Conferi, pode lançar</label>";
+              html += "<label class='marcar'><input type='checkbox' " + (l.aprovada ? "checked" : "") + " onchange=\"aprovar('" + l.id + "',this.checked)\" /> Conferi, pode lançar</label>";
             }
             html += "</div>";
           });
@@ -319,6 +648,42 @@
         chamar("ceLancar").then(function (r) { aviso("✅ " + r.mensagem); carregarRevisao(); }).catch(function (e) { erro(e); carregarRevisao(); });
       }
 
+      // ------------------------------------------------ resumo do mês
+      function mostrarResumo() {
+        telas("tela-resumo");
+        if (!$("rs-mes").value) {
+          var h = new Date();
+          $("rs-mes").value = h.getFullYear() + "-" + ("0" + (h.getMonth() + 1)).slice(-2);
+        }
+        carregarResumo();
+      }
+      function barras(lista) {
+        if (!lista.length) return "<p class='suave'>Sem dados.</p>";
+        var max = Math.max.apply(null, lista.map(function (x) { return x.valor; })) || 1;
+        return "<ul class='barras'>" + lista.map(function (x) {
+          var pct = Math.max(1, Math.round((x.valor / max) * 100));
+          return "<li title='" + esc(x.nome + ": " + moeda(x.valor)) + "'><span class='nome'>" + esc(x.nome) + "</span><span class='valor'>" + moeda(x.valor) +
+            "</span><span class='trilho' aria-hidden='true'><span class='cheio' style='display:block;width:" + pct + "%'></span></span></li>";
+        }).join("") + "</ul>";
+      }
+      function tabela(lista, titulo) {
+        return "<details><summary>Ver em tabela</summary><table><tr><th>" + titulo + "</th><th class='num'>Valor</th></tr>" +
+          lista.map(function (x) { return "<tr><td>" + esc(x.nome) + "</td><td class='num'>" + moeda(x.valor) + "</td></tr>"; }).join("") + "</table></details>";
+      }
+      function carregarResumo() {
+        $("rs-conteudo").innerHTML = "<p class='suave'>Carregando…</p>";
+        chamar("ceResumo", $("rs-mes").value).then(function (r) {
+          var dif = r.anterior ? Math.round((r.total / r.anterior - 1) * 100) : null;
+          var meses = r.meses.map(function (m) { return { nome: nomeMes(m.mes), valor: m.valor }; });
+          $("rs-conteudo").innerHTML =
+            "<p class='numero-grande'>" + moeda(r.total) + "</p>" +
+            "<p class='suave'>" + r.linhas + " linha(s) · " + r.notas + " nota(s)" + (dif === null ? "" : " · " + (dif >= 0 ? "+" : "") + dif + "% em relação ao mês anterior") + "</p>" +
+            "<h3>Por categoria</h3>" + barras(r.porCategoria) + tabela(r.porCategoria, "Categoria") +
+            "<h3>Maiores fornecedores</h3>" + barras(r.porFornecedor) + tabela(r.porFornecedor, "Fornecedor") +
+            "<h3>Últimos 6 meses</h3>" + barras(meses) + tabela(meses, "Mês");
+        }).catch(function (e) { $("rs-conteudo").innerHTML = ""; erro(e); });
+      }
+
       // ------------------------------------------------ histórico
       function mostrarHistorico() {
         telas("tela-historico");
@@ -326,8 +691,8 @@
         chamar("ceHistorico").then(function (h) {
           $("bt-desfazer").disabled = !h.some(function (l) { return !l.desfeito; });
           $("hist-lista").innerHTML = h.length
-            ? "<table><tr><th>Quando</th><th>Linhas</th><th>Situação</th></tr>" + h.map(function (l) {
-                return "<tr><td>" + esc(l.quando) + "</td><td>" + l.linhas + "</td><td>" + (l.desfeito ? "desfeito" : "na planilha") + "</td></tr>";
+            ? "<table><tr><th>Quando</th><th class='num'>Linhas</th><th>Situação</th></tr>" + h.map(function (l) {
+                return "<tr><td>" + esc(l.quando) + "</td><td class='num'>" + l.linhas + "</td><td>" + (l.desfeito ? "desfeito" : "na planilha") + "</td></tr>";
               }).join("") + "</table>"
             : "<p class='suave'>Nenhum lançamento ainda.</p>";
         }).catch(erro);
@@ -335,6 +700,43 @@
       function desfazer() {
         if (!confirm("Apagar da planilha as linhas do último lote?")) return;
         chamar("ceDesfazer").then(function (r) { aviso(r.mensagem); mostrarHistorico(); }).catch(erro);
+      }
+
+      // ------------------------------------------------ ajustes: busca automática
+      function mostrarAjustes() {
+        telas("tela-ajustes");
+        var a = estado.automacao || {};
+        $("au-gmail").checked = !!a.gmail;
+        $("au-marcador").value = a.marcador || "";
+        $("au-pasta").checked = !!a.pasta;
+        $("au-pasta-link").innerHTML = a.pastaId ? "Coloque as notas nesta pasta: <a href='https://drive.google.com/drive/folders/" + esc(a.pastaId) + "' target='_blank' rel='noopener'>Notas a lançar</a>" : "";
+        $("aj-planilha").textContent = "Planilha: " + estado.planilha + " · aba “" + estado.config.aba + "”";
+        desenharUltima(estado.ultimaImportacao);
+      }
+      function desenharUltima(u) {
+        if (!u) return ($("au-ultima").innerHTML = "");
+        var quando = new Date(u.quando).toLocaleString("pt-BR");
+        $("au-ultima").innerHTML = u.erro
+          ? "<div class='msg erro'>Última busca (" + esc(quando) + "): " + esc(u.erro) + "</div>"
+          : "<div class='msg info'>Última busca (" + esc(quando) + "): " + u.lidos + " arquivo(s), " + u.linhas + " linha(s) para revisar" +
+            (u.problemas ? ", " + u.problemas + " com problema" : "") + (u.restam ? ". Ainda há mais: toque em Buscar agora de novo." : ".") +
+            (u.detalhes && u.detalhes.length ? "<ul class='probs'>" + u.detalhes.map(function (d) { return "<li>" + esc(d) + "</li>"; }).join("") + "</ul>" : "") + "</div>";
+      }
+      function salvarAutomacao() {
+        chamar("ceSalvarAutomacao", { gmail: $("au-gmail").checked, marcador: $("au-marcador").value, pasta: $("au-pasta").checked })
+          .then(function (e) { aplicarEstado(e); aviso("Ajustes salvos."); mostrarAjustes(); })
+          .catch(erro);
+      }
+      function buscarAgora() {
+        $("bt-buscar").disabled = true;
+        $("bt-buscar").textContent = "Buscando… (pode levar alguns minutos)";
+        chamar("ceBuscarAgora").then(function (r) {
+          desenharUltima(r);
+          aviso(r.linhas ? r.linhas + " linha(s) novas para revisar." : "Nenhuma nota nova.", r.linhas ? "ok" : "info");
+        }).catch(erro).then(function () {
+          $("bt-buscar").disabled = false;
+          $("bt-buscar").textContent = "Buscar agora";
+        });
       }
 
       iniciar();

@@ -1,40 +1,61 @@
 # 📱 Compras Express no celular — versão gratuita
 
-Funciona **dentro da sua planilha do Google**. Não precisa de computador ligado, servidor, Google Cloud nem chave de IA.
-**Custo: zero.** Instala uma vez (uns 10 minutos, pelo computador) e depois é só usar no celular.
+Funciona **dentro da sua conta Google**. Não precisa de computador ligado, servidor, Google Cloud nem chave de IA.
+**Custo: zero.**
+
+> **Antes de usar na planilha de verdade, teste numa cópia:** no Google Planilhas, **Arquivo → Fazer uma cópia**,
+> e faça os primeiros lançamentos nela. Quando estiver tudo certo, troque para a planilha original
+> (**Ajustes → Usar outra planilha**).
 
 ## Como ele lê as notas (sem IA paga)
 
 | Arquivo | Como é lido | Precisão |
 |---|---|---|
 | **XML da NF-e** | lido direto | 100% — tudo verde |
-| **PDF da nota (DANFE)** | reconhecimento de texto gratuito do Google Drive | CNPJ e número saem da chave de acesso (exatos); itens só entram se *quantidade × valor = total* |
-| **Foto ou print** | o mesmo reconhecimento de texto | o que não dá para conferir fica **vazio e amarelo** para você completar |
+| **Foto com código de barras (DANFE) ou QR Code (cupom)** | a câmera lê o código | chave, CNPJ e número **exatos**; no QR Code do cupom, muitas vezes também o total e a data |
+| **PDF, foto ou print** | reconhecimento de texto gratuito do Google Drive | itens só entram se *quantidade × valor = total*; o resto fica **vazio e amarelo** |
 
-O app **nunca inventa valor**: se não conseguiu ler com certeza, deixa em branco e avisa.
-Dica: sempre que o fornecedor mandar o **XML**, prefira ele.
+O app **nunca inventa valor**. Se o código e o texto discordarem, fica o código (que é assinado pela Receita) e aparece um aviso.
+Antes de ler, a foto é passada para preto e branco com mais contraste, o que ajuda a reconhecer o texto. Nenhum número é mudado.
+Sempre que o fornecedor mandar o **XML**, prefira ele.
 
-## Instalar (uma vez, pelo computador)
+## Instalar — escolha um jeito
+
+### Jeito A — link único (o mais fácil para quem vai usar)
+
+Uma pessoa que entende um pouco de computador instala **uma vez**. Depois, quem vai usar só abre um link, autoriza e cola
+o link da própria planilha. Cada pessoa usa com a **própria conta**, e os dados ficam **na planilha dela**.
+
+1. Crie uma planilha nova e vazia (ex.: "Compras Express — app") e siga os passos 1 a 6 do **Jeito B** nela.
+2. Nessa planilha: menu **Compras Express → Preparar link para outras pessoas**.
+3. No Apps Script: **Implantar → Nova implantação → App da Web**:
+   - Executar como: **Usuário que acessa o app da Web**
+   - Quem pode acessar: **Qualquer pessoa com Conta do Google**
+4. Mande o link para quem vai usar. Na primeira vez, ela autoriza e cola o link da planilha de compras dela. Pronto.
+
+### Jeito B — instalar na própria planilha (uns 10 minutos, pelo computador)
 
 1. Abra a sua planilha de compras no Google Planilhas.
 2. Menu **Extensões → Apps Script**. Abre uma página nova.
-3. No arquivo **Código.gs**, apague o que estiver lá. Abra o arquivo
-   [`apps-script/dist/Codigo.gs`](dist/Codigo.gs) aqui no GitHub, clique em **Copiar** (ícone de duas folhas, em cima à direita)
-   e cole no Código.gs.
-4. Clique no **+** ao lado de "Arquivos" → **HTML**. Dê o nome **`Index`** (exatamente assim, sem ".html").
-   Apague o conteúdo e cole o arquivo [`apps-script/dist/Index.html`](dist/Index.html).
-5. À esquerda, em **Serviços**, clique no **+**, escolha **Drive API** e clique em **Adicionar**.
-   *(É o que permite ler fotos e PDFs. Sem ele, só XML funciona.)*
-6. Clique em **Salvar** (ícone de disquete).
-7. Clique em **Implantar → Nova implantação**. Na engrenagem, escolha **App da Web**.
-   - Executar como: **Eu**
-   - Quem pode acessar: **Somente eu**
-   - Clique em **Implantar**.
-8. O Google vai pedir autorização: **Autorizar acesso** → escolha sua conta → se aparecer "O Google não verificou este app",
-   clique em **Avançado → Acessar Compras Express (não seguro)** → **Permitir**.
-   *(O aviso aparece porque o app é seu, feito por você — não é de outra empresa. Ele só acessa esta planilha e cria
-   documentos temporários de leitura, que apaga na hora.)*
-9. Copie o **link do App da Web** que aparece no final.
+3. Clique na engrenagem **⚙️ Configurações do projeto** e marque **"Mostrar arquivo de manifesto appsscript.json"**.
+   Volte para o **Editor** (ícone `< >`).
+4. Abra o arquivo **appsscript.json**, apague tudo e cole o conteúdo de
+   [`apps-script/dist/appsscript.json`](dist/appsscript.json). *(Ele já liga o leitor de texto do Drive e a leitura do Gmail.)*
+5. No arquivo **Código.gs**, apague tudo e cole o [`apps-script/dist/Codigo.gs`](dist/Codigo.gs)
+   (no GitHub, use o botão **Copiar**, com o ícone de duas folhas, em cima à direita).
+6. Clique no **+** ao lado de "Arquivos" → **HTML**, dê o nome **`Index`** (sem ".html") e cole o
+   [`apps-script/dist/Index.html`](dist/Index.html). Clique em **Salvar** (disquete).
+7. **Implantar → Nova implantação →** engrenagem → **App da Web**. Executar como: **Eu**. Quem pode acessar: **Somente eu**.
+   Clique em **Implantar**.
+8. Autorize: **Autorizar acesso** → sua conta → se aparecer "O Google não verificou este app", clique em
+   **Avançado → Acessar Compras Express (não seguro)** → **Permitir**. *(O aviso aparece porque o app é seu, não de uma
+   empresa. Veja abaixo o que cada permissão faz.)*
+9. Copie o **link do App da Web**.
+
+### Jeito C — cópia de uma planilha-modelo
+
+Se alguém já fez o Jeito B numa planilha-modelo, basta abrir o link de cópia dela (o link da planilha trocando o final
+`/edit…` por `/copy`). A cópia já vem com o app. Depois, faça só os passos 7 a 9 do Jeito B.
 
 ## Colocar no celular
 
@@ -42,53 +63,79 @@ Dica: sempre que o fornecedor mandar o **XML**, prefira ele.
 2. Adicione à tela inicial:
    - **Android (Chrome):** menu ⋮ → **Adicionar à tela inicial**.
    - **iPhone (Safari):** botão de compartilhar → **Adicionar à Tela de Início**.
-3. Pronto: vira um ícone, como um aplicativo.
 
-Esqueceu o link? Na planilha, menu **Compras Express → Link para abrir no celular**.
-No computador, dá para usar direto: **Compras Express → Abrir aqui**.
+Esqueceu o link? Na planilha, menu **Compras Express → Link para abrir no celular**. No computador, dá para usar direto em
+**Compras Express → Abrir aqui**.
 
 ## Usar
 
-1. **Primeira vez:** escolha a aba das compras e confira o que vai em cada coluna (o app sugere). Colunas com fórmula
-   não são mexidas.
-2. **📷 Tirar foto** ou **📁 Escolher arquivos** (pode vários: fotos, prints, PDFs, XMLs).
+1. **Primeira vez:** escolha a aba das compras e confira o que vai em cada coluna (o app sugere). O app nunca mexe nas
+   colunas com fórmula.
+2. **📷 Tirar foto** ou **📁 Escolher arquivos** (pode escolher vários: fotos, prints, PDFs e XMLs).
+   - Se tiver **código de barras ou QR Code**, deixe ele aparecer na foto.
+   - **Nota comprida?** Marque *"As próximas fotos são da MESMA nota"*, tire uma foto de cada parte e toque em **Ler esta nota**.
+   - **Sem internet?** As notas ficam guardadas no celular e são enviadas sozinhas quando o sinal voltar (com o app aberto).
 3. Confira cada linha:
-   - 🟢 **verde** — conferiu tudo;
-   - 🟡 **amarelo** — complete ou confira os campos destacados;
-   - 🔴 **vermelho** — tem erro ou já está na planilha. Só entra com **Lançar mesmo assim**.
+   - 🟢 **verde**: está tudo conferido;
+   - 🟡 **amarelo**: complete ou confira os campos destacados (inclui *preço bem acima do normal*);
+   - 🔴 **vermelho**: tem erro ou a nota já está na planilha. Só entra com **Lançar mesmo assim**.
 4. Marque **Conferi, pode lançar** e toque em **Lançar na planilha**.
 
 As linhas novas entram **depois da última compra** (antes da linha de totais, se houver, e a soma é ajustada).
-Nada do que já existe é apagado ou mudado. Mandou a mesma nota duas vezes? O app avisa e não duplica.
+Nada do que já existe é apagado ou mudado. Se você mandar a mesma nota duas vezes, o app avisa e não duplica. Isso vale
+também quando você corrige o CNPJ ou o número à mão.
 
-Errou? **Histórico → Desfazer o último lote** apaga só as linhas que o app criou — e só se ninguém mexeu nelas depois.
+- **📊 Resumo:** total do mês, por categoria, por fornecedor e os últimos 6 meses. Só lê a planilha.
+- **🕘 Histórico → Desfazer o último lote:** apaga só as linhas que o app criou, e só se ninguém mexeu nelas depois.
+- **⚙️ Ajustes → Buscar notas sozinho** (vem desligado):
+  - **Gmail:** uma vez por dia, de manhã, procura anexos **XML** dos últimos 30 dias. Se você informar um **marcador**
+    (ex.: crie um filtro no Gmail que marca os e-mails de fornecedores como "Notas"), busca XML e PDF só desses e-mails.
+  - **Pasta do Drive:** cria a pasta **"Notas a lançar"**. O que você colocar lá entra na revisão.
+  - Tudo cai na **revisão**: nada é lançado sem você conferir. Cada anexo é lido uma vez só.
 
-Quando você corrige um nome de produto ou fornecedor, o app aprende e corrige sozinho da próxima vez (sempre avisando).
+Quando você corrige o nome de um produto ou fornecedor, o app aprende e corrige sozinho da próxima vez, sempre avisando.
+
+## O que cada permissão faz
+
+| Permissão pedida | Para quê |
+|---|---|
+| Planilhas | ler o cabeçalho e acrescentar linhas na sua planilha |
+| Documentos + Drive | criar o documento temporário que lê o texto da foto (apagado na hora) e ler a pasta "Notas a lançar" |
+| Gmail (**só leitura**) | procurar anexos de notas, só se você ligar em Ajustes. O app **não envia, não apaga e não marca** e-mails |
+| Executar quando você não está usando | a busca diária, só se você ligar |
 
 ## Privacidade
 
-- Tudo fica na **sua conta Google**: planilha, abas ocultas do app (`CE_Pendentes`, `CE_Registro`, `CE_DePara`) e o
-  documento temporário de leitura, que é apagado logo depois.
-- Nada é enviado para empresas de IA.
-- CPF e nome de paciente que apareçam na nota são apagados do texto antes de qualquer coisa ser guardada. O destinatário
-  da NF-e e as informações complementares nem são lidos.
+- Tudo fica na **sua conta Google**: a planilha, as abas ocultas do app (`CE_Pendentes`, `CE_Registro`, `CE_DePara`,
+  `CE_Importados`) e o documento temporário de leitura, que é apagado logo depois.
+- Nada é enviado para empresas de IA. A leitura do código de barras acontece **no próprio celular**.
+- CPF e nome de paciente que apareçam na nota são apagados do texto antes de qualquer coisa ser guardada. O app nem lê o
+  destinatário da NF-e nem as informações complementares.
 
 ## Atualizar para uma versão nova
 
-Repita os passos 3 e 4 (colar de novo os dois arquivos), salve e vá em **Implantar → Gerenciar implantações → ✏️ editar →
-Versão: Nova versão → Implantar**. O link continua o mesmo.
+Cole de novo os três arquivos (passos 4 a 6 do Jeito B) e salve. Depois: **Implantar → Gerenciar implantações → ✏️ editar →
+Versão: Nova versão → Implantar**. O link continua o mesmo. Suas configurações e o histórico continuam.
 
 ## Problemas comuns
 
-- **"Falta ativar o serviço Drive API"** → passo 5 da instalação.
-- **"Não consegui ler texto neste arquivo"** → foto tremida, escura ou torta. Tire de novo, de frente, com luz.
+- **"Falta um passo para ler fotos e PDFs"** → o manifesto (passo 4) não foi colado. Outra opção: à esquerda,
+  **Serviços → + → Drive API → Adicionar**.
+- **"Falta ativar o serviço Gmail API"** → mesma coisa: cole o manifesto, ou **Serviços → + → Gmail API**.
+- **"Não consegui ler texto neste arquivo"** → foto tremida, escura ou torta. Tire de novo, de frente e com luz.
+- **O código de barras não foi lido** → aproxime a câmera, ou tire uma foto só do código. Se mesmo assim não ler, o app
+  usa o texto normalmente.
 - **Pede para fazer login no celular** → abra o link com a **mesma conta Google** dona da planilha.
-- **"Lançar" demora** → o Google leva alguns segundos; não feche a tela até aparecer a mensagem verde.
+- **"Lançar" demora** → o Google leva alguns segundos. Não feche a tela até aparecer a mensagem verde.
 
 ---
 
 ### Para quem desenvolve
 
-- Código-fonte em `apps-script/src` (`Logica.js` é pura e testada no Node; `Servidor.js` usa os serviços do Google).
-- `npm run apps-script` gera `apps-script/dist` (sempre rode e commite junto; um teste confere).
-- `tests/apps-script.test.ts` (leitura) e `tests/apps-script-servidor.test.ts` (fluxo completo numa planilha simulada).
+- O código-fonte fica em `apps-script/src`: `Logica.js` é pura e testada no Node; `Servidor.js` usa os serviços do Google;
+  `Index.html` é a tela; `appsscript.json` traz os escopos (explícitos e mínimos: Gmail só leitura).
+- `npm run apps-script` gera `apps-script/dist`. Rode sempre e commite junto (um teste confere se está atualizado).
+- Testes: `tests/apps-script.test.ts` (leitura, código, preço, resumo) e `tests/apps-script-servidor.test.ts` (fluxo
+  completo, Gmail, pasta e outra planilha, sobre o simulador `tests/simulador-apps-script.ts`).
+- O leitor de código usa o `BarcodeDetector` do navegador (Android) e, se ele não existir (iPhone), o
+  `@zxing/library@0.21.3` carregado do jsDelivr, só quando precisa.

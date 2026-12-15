@@ -513,6 +513,13 @@ function ceValidar(linhas, doc, opcoes) {
       }
     }
   }
+  (doc.avisos || []).forEach(function (a) {
+    probs.push({ nivel: "aviso", campo: a.campo, msg: a.msg });
+  });
+  var daChave = p0.chave ? ceDadosDaChave(p0.chave) : null;
+  if (daChave && p0.data && String(p0.data).slice(0, 7) !== daChave.anoMes) {
+    probs.push({ nivel: "aviso", campo: "data", msg: "A data não é do mês que está na chave de acesso (" + daChave.anoMes.slice(5) + "/" + daChave.anoMes.slice(0, 4) + "). Confira." });
+  }
   (doc.incertos || []).forEach(function (c) {
     if (usa(c) && p0[c] !== null && p0[c] !== undefined && p0[c] !== "") {
       probs.push({ nivel: "aviso", campo: c, msg: "Lido do texto da imagem: confira " + ceRotulo(c).toLowerCase() + "." });
@@ -734,6 +741,156 @@ function ceValorCelula(campo, v) {
   return t;
 }
 
+// ---------------------------------------------------------------- código de barras e QR Code
+
+/**
+ * Lê o conteúdo de um código de barras (DANFE: 44 dígitos) ou do QR Code do cupom (NFC-e).
+ * Tudo que sai daqui é exato: a chave tem dígito verificador e o QR é assinado pela Sefaz.
+ * Devolve { chave, total, dia } (total e dia só no QR "offline"), ou null.
+ */
+function ceDadosDoCodigo(texto) {
+  var s = String(texto || "").trim();
+  if (!s) return null;
+  var chave = null, total = null, dia = null;
+  var p = s.match(/[?&]p=([^&#\s]+)/i);
+  if (p) {
+    var partes = decodeURIComponent(p[1]).split("|");
+    var c = ceDigitos(partes[0]);
+    if (ceChaveValida(c)) chave = c;
+    // Versões 2 e 3 "offline": chave|versão|ambiente|dia|valor|...
+    if (chave && partes.length >= 6 && /^(2|3)$/.test(partes[1]) && /^\d{1,2}$/.test(partes[3]) && /^\d+(\.\d{1,2})?$/.test(partes[4])) {
+      dia = +partes[3];
+      total = Number(partes[4]);
+    }
+  } else if (/chNFe=/i.test(s)) {
+    var ch = ceDigitos((s.match(/chNFe=([\d\s]+)/i) || [])[1]);
+    if (ceChaveValida(ch)) chave = ch;
+    var v = s.match(/vNF=(\d+(?:\.\d{1,2})?)/i);
+    if (chave && v) total = Number(v[1]);
+  } else {
+    var d = ceDigitos(s);
+    if (d.length === 44 && ceChaveValida(d)) chave = d;
+  }
+  return chave ? { chave: chave, total: total, dia: dia } : null;
+}
+
+/** Junta ao documento o que veio do código (exato). Diferenças com o texto lido viram aviso. */
+function ceAplicarCodigo(doc, codigo) {
+  if (!codigo || !codigo.chave) return doc;
+  var k = ceDadosDaChave(codigo.chave);
+  if (!k) return doc;
+  var avisos = (doc.avisos || []).slice();
+  var tirar = function (c) { doc.incertos = (doc.incertos || []).filter(function (x) { return x !== c; }); };
+  doc.chave = k.chave;
+  doc.cnpj = ceFormatarCnpj(k.cnpj);
+  doc.numero = k.numero;
+  tirar("numero");
+  if (codigo.total !== null && codigo.total !== undefined) {
+    if (doc.total !== null && doc.total !== undefined && Math.abs(doc.total - codigo.total) > 0.009) {
+      avisos.push({ campo: "total_nota", msg: "O texto dizia " + ceMoeda(doc.total) + ", mas o QR Code diz " + ceMoeda(codigo.total) + ". Ficou o do QR Code." });
+    }
+    doc.total = codigo.total;
+  }
+  if (codigo.dia) {
+    var iso = ceData(k.anoMes + "-" + ("0" + codigo.dia).slice(-2));
+    if (iso) {
+      if (doc.data && doc.data !== iso) avisos.push({ campo: "data", msg: "O texto dizia " + ceDataBR(doc.data) + ", mas o QR Code diz " + ceDataBR(iso) + ". Ficou a do QR Code." });
+      doc.data = iso;
+      tirar("data");
+    }
+  }
+  doc.avisos = avisos;
+  return doc;
+}
+
+// ---------------------------------------------------------------- o que já está na planilha
+
+/**
+ * Transforma as linhas da aba (valores como aparecem na tela) em registros, usando o mapeamento.
+ * Só lê; serve para duplicatas, alerta de preço e resumo do mês.
+ */
+function ceRegistrosDaGrade(valores, mapeamento) {
+  var out = [];
+  (valores || []).forEach(function (l) {
+    var o = {};
+    var vazio = true;
+    mapeamento.forEach(function (c, i) {
+      if (!c) return;
+      o[c] = l[i];
+      if (l[i] !== "" && l[i] !== null && l[i] !== undefined) vazio = false;
+    });
+    if (vazio || CE_TEXTOS_TOTAL.indexOf(ceNormalizar(l[0])) >= 0) return;
+    out.push(o);
+  });
+  return out;
+}
+
+/** Índice para achar duplicatas e preços de referência. Os preços só vêm da coluna "valor unitário". */
+function ceIndiceDaPlanilha(registros) {
+  var chaves = {}, precos = {};
+  registros.forEach(function (r) {
+    ceChavesDocumento(r).forEach(function (k) { chaves[k] = 1; });
+    var d = ceNormalizar(r.descricao);
+    var u = ceNumero(String(r.unitario === undefined ? "" : r.unitario).replace(/R\$\s*/i, ""));
+    if (d && u !== null && u > 0) (precos[d] = precos[d] || []).push(u);
+  });
+  return { chaves: chaves, precos: precos };
+}
+
+/** Só AVISA quando o preço está bem acima do que costuma ser. Nunca muda valor. */
+function ceAlertaPreco(precos, descricao, unitario) {
+  var hist = (precos || {})[ceNormalizar(descricao)];
+  if (!hist || hist.length < 3 || unitario === null || unitario === undefined || !(unitario > 0)) return null;
+  var ult = hist.slice(-10).slice().sort(function (a, b) { return a - b; });
+  var meio = Math.floor(ult.length / 2);
+  var mediana = ult.length % 2 ? ult[meio] : (ult[meio - 1] + ult[meio]) / 2;
+  if (unitario <= mediana * 1.3) return null;
+  var pct = Math.round((unitario / mediana - 1) * 100);
+  return "Preço " + pct + "% acima do normal: " + ceMoeda(unitario) + " (costuma ser " + ceMoeda(mediana) + ").";
+}
+
+/** Resumo do mês (AAAA-MM): total, por categoria, por fornecedor, e os últimos 6 meses. */
+function ceResumir(registros, mes, granularidade) {
+  var campoValor = granularidade === "nota" ? "total_nota" : "total_item";
+  var porMes = {}, cat = {}, forn = {}, notas = {};
+  var itens = 0;
+  registros.forEach(function (r) {
+    var d = ceData(r.data);
+    var v = ceNumero(String(r[campoValor] === undefined || r[campoValor] === "" ? (r.total_item || r.total_nota || "") : r[campoValor]).replace(/R\$\s*/i, ""));
+    if (!d || v === null) return;
+    var m = d.slice(0, 7);
+    porMes[m] = (porMes[m] || 0) + v;
+    if (m !== mes) return;
+    itens++;
+    var c = String(r.categoria || "").trim() || "Sem categoria";
+    var f = String(r.fornecedor || "").trim() || "Sem fornecedor";
+    cat[c] = (cat[c] || 0) + v;
+    forn[f] = (forn[f] || 0) + v;
+    notas[(r.cnpj || f) + "|" + (r.numero || d)] = 1;
+  });
+  var lista = function (o, n) {
+    return Object.keys(o).map(function (k) { return { nome: k, valor: ceArred(o[k]) }; })
+      .sort(function (a, b) { return b.valor - a.valor; }).slice(0, n);
+  };
+  var meses = [];
+  var a = +mes.slice(0, 4), mm = +mes.slice(5, 7);
+  for (var i = 5; i >= 0; i--) {
+    var dt = new Date(Date.UTC(a, mm - 1 - i, 1));
+    var chave = dt.getUTCFullYear() + "-" + ("0" + (dt.getUTCMonth() + 1)).slice(-2);
+    meses.push({ mes: chave, valor: ceArred(porMes[chave] || 0) });
+  }
+  return {
+    mes: mes,
+    total: ceArred(porMes[mes] || 0),
+    anterior: meses[4].valor,
+    linhas: itens,
+    notas: Object.keys(notas).length,
+    porCategoria: lista(cat, 8),
+    porFornecedor: lista(forn, 8),
+    meses: meses,
+  };
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     ceNormalizar: ceNormalizar, ceNumero: ceNumero, ceData: ceData, ceDataBR: ceDataBR, ceMoeda: ceMoeda,
@@ -742,5 +899,7 @@ if (typeof module !== "undefined") {
     ceLinhasDoDocumento: ceLinhasDoDocumento, ceValidar: ceValidar, ceCor: ceCor, ceChavesDocumento: ceChavesDocumento,
     ceExplicarChave: ceExplicarChave, ceProporMapeamento: ceProporMapeamento, ceDetectarCabecalho: ceDetectarCabecalho,
     ceAnalisarAba: ceAnalisarAba, ceConfere: ceConfere, ceEstenderIntervalos: ceEstenderIntervalos, ceValorCelula: ceValorCelula, CE_CAMPOS: CE_CAMPOS,
+    ceDadosDoCodigo: ceDadosDoCodigo, ceAplicarCodigo: ceAplicarCodigo, ceRegistrosDaGrade: ceRegistrosDaGrade,
+    ceIndiceDaPlanilha: ceIndiceDaPlanilha, ceAlertaPreco: ceAlertaPreco, ceResumir: ceResumir,
   };
 }

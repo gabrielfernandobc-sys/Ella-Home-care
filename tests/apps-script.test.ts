@@ -120,3 +120,53 @@ describe("planilha", () => {
     expect(k.some((c: string) => c.startsWith("nfe:"))).toBe(true);
   });
 });
+
+describe("código de barras, QR Code, preço e resumo", () => {
+  const xml = montarXmlNfe(NOTAS[1]);
+  const chave = (xml.match(/Id="NFe(\d{44})"/) || [])[1]!;
+
+  it("lê a chave do código de barras e do QR Code; rejeita código inválido", () => {
+    expect(L.ceDadosDoCodigo(chave)).toEqual({ chave, total: null, dia: null });
+    expect(L.ceDadosDoCodigo("http://x/qr?p=" + chave + "|2|1|1|hash")).toMatchObject({ chave, total: null });
+    expect(L.ceDadosDoCodigo("http://x/qr?p=" + chave + "|2|1|05|183.00|dig|1|hash")).toEqual({ chave, total: 183, dia: 5 });
+    expect(L.ceDadosDoCodigo("http://x/qr?chNFe=" + chave + "&vNF=12.50")).toMatchObject({ chave, total: 12.5 });
+    expect(L.ceDadosDoCodigo(chave.slice(0, 43) + ((+chave[43] + 1) % 10))).toBeNull();
+    expect(L.ceDadosDoCodigo("qualquer coisa")).toBeNull();
+  });
+
+  it("o código vence o texto, mas a diferença vira aviso", () => {
+    const doc = L.ceAplicarCodigo({ cnpj: null, numero: "9", data: "2026-11-04", total: 10, itens: [], incertos: ["numero", "data"] }, L.ceDadosDoCodigo("http://x/qr?p=" + chave + "|2|1|05|183.00|d|1|h"));
+    expect(doc.numero).toBe("88342");
+    expect(doc.data).toBe("2026-11-05");
+    expect(doc.total).toBe(183);
+    expect(doc.incertos).toEqual([]);
+    expect(doc.avisos.map((a: { campo: string }) => a.campo)).toEqual(["total_nota", "data"]);
+  });
+
+  it("data fora do mês da chave fica amarela", () => {
+    const d = L.ceLerXml(xml);
+    d.data = "2026-09-05";
+    const p = L.ceValidar(L.ceLinhasDoDocumento(d, { granularidade: "item" }), d, ops);
+    expect(p[0].some((x: { msg: string }) => /mês que está na chave/.test(x.msg))).toBe(true);
+  });
+
+  it("alerta de preço precisa de histórico e só avisa acima de 30%", () => {
+    const precos = { "luva procedimento": [40, 42, 38] };
+    expect(L.ceAlertaPreco(precos, "Luva Procedimento", 50)).toBeNull();
+    expect(L.ceAlertaPreco(precos, "Luva Procedimento", 60)).toMatch(/50% acima/);
+    expect(L.ceAlertaPreco({ x: [1, 1] }, "x", 9)).toBeNull();
+  });
+
+  it("resumo do mês soma por categoria e fornecedor e ignora a linha de totais", () => {
+    const regs = L.ceRegistrosDaGrade(
+      [["03/11/2026", "Loja A", "Luva", "material de consumo", "R$ 10,00"], ["04/11/2026", "Loja B", "Dipirona", "medicamento", "5,50"], ["01/10/2026", "Loja A", "Luva", "", "8,00"], ["TOTAL", "", "", "", "23,50"]],
+      ["data", "fornecedor", "descricao", "categoria", "total_item"],
+    );
+    const r = L.ceResumir(regs, "2026-11", "item");
+    expect(r.total).toBe(15.5);
+    expect(r.anterior).toBe(8);
+    expect(r.porCategoria[0]).toEqual({ nome: "material de consumo", valor: 10 });
+    expect(r.meses.map((m: { mes: string }) => m.mes)).toEqual(["2026-06", "2026-07", "2026-08", "2026-09", "2026-10", "2026-11"]);
+  });
+});
+

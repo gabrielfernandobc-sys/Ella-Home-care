@@ -38,7 +38,10 @@ Google Apps Script dentro da planilha da usuária: sem servidor, sem Google Clou
 print pelo OCR gratuito do Drive + regras que só aceitam dado verificável (chave de acesso, CNPJ válido, qtd × unitário =
 total); o resto fica vazio + amarelo. Mesmas regras inegociáveis. `src/Logica.js` é pura (testada no Node);
 `src/Servidor.js` usa os serviços do Google. Depois de mudar `src/`, rode `npm run apps-script` e commite `dist/` junto
-(um teste confere). Guia da usuária: `apps-script/LEIAME.md`.
+(um teste confere). Guia da usuária: `apps-script/LEIAME.md`. Escopos explícitos em `src/appsscript.json` (Gmail só
+leitura, via serviço avançado `Gmail`; nunca `mail.google.com`). Configuração por pessoa em UserProperties; a planilha
+pode ser outra (`planilhaId`, modo "link único"). Busca no Gmail/pasta só põe na revisão (nunca lança). Código de barras/QR
+vence o OCR, mas a diferença vira aviso; alerta de preço só avisa. Testes usam `tests/simulador-apps-script.ts`.
 
 ## Stack
 

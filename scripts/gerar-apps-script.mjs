@@ -16,6 +16,6 @@ export function gerarCodigo() {
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {
   fs.mkdirSync(dist, { recursive: true });
   fs.writeFileSync(path.join(dist, "Codigo.gs"), gerarCodigo());
-  fs.copyFileSync(path.join(src, "Index.html"), path.join(dist, "Index.html"));
-  console.log("Gerado: apps-script/dist/Codigo.gs e apps-script/dist/Index.html");
+  for (const f of ["Index.html", "appsscript.json"]) fs.copyFileSync(path.join(src, f), path.join(dist, f));
+  console.log("Gerado: apps-script/dist/Codigo.gs, Index.html e appsscript.json");
 }
