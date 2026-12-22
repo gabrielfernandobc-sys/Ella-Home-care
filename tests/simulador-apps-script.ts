@@ -9,6 +9,8 @@ export class Aba {
   dados: Cel[][] = [];
   formulas: string[][] = [];
   oculta = false;
+  formato: ((v: number) => string) | null = null;
+  recusar: ((v: Cel) => boolean) | null = null;
   constructor(public nome: string) {}
   getName() { return this.nome; }
   hideSheet() { this.oculta = true; }
@@ -23,7 +25,7 @@ export class Aba {
   }
   exibir(v: Cel): string {
     if (Object.prototype.toString.call(v) === "[object Date]") { const d = v as Date; return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`; }
-    if (typeof v === "number") return v.toLocaleString("pt-BR", { minimumFractionDigits: 2 });
+    if (typeof v === "number") return this.formato?.(v) ?? v.toLocaleString("pt-BR", { minimumFractionDigits: 2 });
     if (typeof v === "string" && v.startsWith("'")) return v.slice(1);
     return v === null ? "" : String(v);
   }
@@ -31,10 +33,18 @@ export class Aba {
     this.garantir(r + nr - 1, c + nc - 1);
     const mapa = <T,>(f: (rr: number, cc: number) => T) => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => f(r - 1 + i, c - 1 + j)));
     return {
-      getValues: () => mapa((i, j) => this.dados[i][j]),
+      // Como no Google: o apóstrofo que força texto não volta na leitura.
+      getValues: () => mapa((i, j) => { const v = this.dados[i][j]; return typeof v === "string" && v.startsWith("'") ? v.slice(1) : v; }),
       getDisplayValues: () => mapa((i, j) => this.formulas[i][j] ? "0" : this.exibir(this.dados[i][j])),
       getFormulas: () => mapa((i, j) => this.formulas[i][j]),
-      setValues: (v: Cel[][]) => { v.forEach((l, i) => l.forEach((x, j) => { this.dados[r - 1 + i][c - 1 + j] = x; this.formulas[r - 1 + i][c - 1 + j] = ""; })); },
+      // Como no Google: texto que começa com "=" vira fórmula; lista permitida recusa valor de fora.
+      setValues: (v: Cel[][]) => {
+        v.forEach((l, i) => l.forEach((x, j) => {
+          if (this.recusar?.(x)) throw new Error("O valor viola as regras de validação de dados da célula.");
+          this.dados[r - 1 + i][c - 1 + j] = x;
+          this.formulas[r - 1 + i][c - 1 + j] = typeof x === "string" && x.startsWith("=") ? x : "";
+        }));
+      },
       setValue: (x: Cel) => { this.dados[r - 1][c - 1] = x; },
       setFormula: (f: string) => { this.formulas[r - 1][c - 1] = f; },
       copyTo: (destino: { _r: number; _c: number; _nr: number; _nc: number }, tipo: string) => {
@@ -74,7 +84,7 @@ function novaPlanilha(id: string, nome: string) {
 }
 
 type Anexo = { nome: string; conteudo: string };
-export type Opcoes = { web?: Record<string, { codigo: number; texto: string }>; ocr?: string | string[]; gmail?: { id: string; anexos: Anexo[] }[]; pasta?: { id: string; nome: string; conteudo: string }[]; linkUnico?: boolean };
+export type Opcoes = { web?: Record<string, { codigo: number; texto: string }>; ocr?: string | string[]; gmail?: { id: string; anexos: Anexo[] }[]; pasta?: { id: string; nome: string; conteudo: string }[]; linkUnico?: boolean; driveCheio?: boolean };
 
 export function ambiente(opcoes: Opcoes | string = {}) {
   const op: Opcoes = typeof opcoes === "string" ? { ocr: opcoes } : opcoes;
@@ -85,7 +95,21 @@ export function ambiente(opcoes: Opcoes | string = {}) {
   const docProps: Record<string, string> = {}, userProps: Record<string, string> = {}, scriptProps: Record<string, string> = {};
   if (op.linkUnico) scriptProps.ce_link_unico = "sim";
   const ocrs = Array.isArray(op.ocr) ? op.ocr.slice() : null;
+  const cacheUsuario: Record<string, string> = {};
   const gatilhos: { f: string }[] = [];
+  const guardados: { id: string; nome: string; pasta: string; lixo: boolean }[] = [];
+  const pastaFalsa = (nome: string): unknown => ({
+    getId: () => nome,
+    isTrashed: () => false,
+    getFoldersByName: (n: string) => { let visto = false; return { hasNext: () => !visto && guardados.some((g2) => g2.pasta === nome + "/" + n), next: () => { visto = true; return pastaFalsa(nome + "/" + n); } }; },
+    createFolder: (n: string) => pastaFalsa(nome + "/" + n),
+    createFile: (b: { getName: () => string }) => {
+      if (op.driveCheio) throw new Error("Sem espaço no Drive");
+      const f = { id: "arquivo-" + (guardados.length + 1), nome: b.getName(), pasta: nome, lixo: false };
+      guardados.push(f);
+      return { getId: () => f.id };
+    },
+  });
   const consultasGmail: string[] = [];
   const travas: string[] = [];
   const buscas: string[] = [];
@@ -100,15 +124,15 @@ export function ambiente(opcoes: Opcoes | string = {}) {
       flush: () => {},
     },
     PropertiesService: { getDocumentProperties: () => mapa(docProps), getUserProperties: () => mapa(userProps), getScriptProperties: () => mapa(scriptProps) },
-    CacheService: { getUserCache: () => { const c: Record<string, string> = {}; return { get: (k: string) => c[k] ?? null, put: (k: string, v: string) => { c[k] = v; } }; } },
+    CacheService: { getUserCache: () => { const c = cacheUsuario; return { get: (k: string) => c[k] ?? null, put: (k: string, v: string) => { c[k] = v; } }; } },
     Utilities: {
       DigestAlgorithm: { SHA_256: "sha256" },
       computeDigest: (_: string, b: number[]) => Array.from(crypto.createHash("sha256").update(Buffer.from(b)).digest()).map((x) => (x > 127 ? x - 256 : x)),
       base64Decode: (s: string) => Array.from(Buffer.from(s, "base64")),
       base64DecodeWebSafe: (s: string) => Array.from(Buffer.from(s, "base64url")),
-      newBlob: (dado: number[] | string, tipo?: string) => {
+      newBlob: (dado: number[] | string, tipo?: string, nome?: string) => {
         const b = typeof dado === "string" ? Array.from(Buffer.from(dado, "utf8")) : dado;
-        return { getDataAsString: () => Buffer.from(b).toString("utf8"), getContentType: () => tipo, getBytes: () => b };
+        return { getDataAsString: () => Buffer.from(b).toString("utf8"), getContentType: () => tipo, getName: () => nome ?? "", getBytes: () => b };
       },
       getUuid: () => crypto.randomUUID(),
       formatDate: (d: Date, _tz: string, f: string) => (f === "yyyy-MM-dd" ? "2026-11-25" : d.toISOString()),
@@ -147,9 +171,10 @@ export function ambiente(opcoes: Opcoes | string = {}) {
       },
     },
     DriveApp: {
-      getFileById: () => ({ setTrashed: () => {} }),
-      createFolder: () => ({ getId: () => "pasta-ficticia" }),
-      getFolderById: () => {
+      getFileById: (id: string) => ({ setTrashed: (v: boolean) => { const f = guardados.find((x) => x.id === id); if (f) f.lixo = v; } }),
+      createFolder: (nome: string) => ({ getId: () => (nome.includes("Comprovantes") ? "comprovantes" : "pasta-ficticia") }),
+      getFolderById: (idPasta: string) => {
+        if (idPasta === "comprovantes") return pastaFalsa(idPasta);
         const fs2 = (op.pasta ?? []).slice();
         return {
           getFiles: () => ({
@@ -167,7 +192,7 @@ export function ambiente(opcoes: Opcoes | string = {}) {
   const ctx = vm.createContext(g);
   vm.runInContext(gerarCodigo(), ctx);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- funções do Apps Script sem tipos
-  return { ctx: ctx as unknown as Record<string, (...a: unknown[]) => any>, compras, abas, outra, gatilhos, consultasGmail, docProps, travas, buscas, emails };
+  return { ctx: ctx as unknown as Record<string, (...a: unknown[]) => any>, compras, abas, outra, gatilhos, consultasGmail, docProps, travas, buscas, emails, guardados };
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- idem

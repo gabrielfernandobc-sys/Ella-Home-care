@@ -5,7 +5,7 @@
  * - foto, print e PDF passam pelo reconhecimento de texto (OCR) gratuito do Google Drive, num
  *   documento temporário que é apagado na hora;
  * - a revisão fica numa aba oculta "CE_Pendentes"; o histórico, em "CE_Registro".
- * Opcional (desligado até você ligar): buscar XMLs no Gmail e ler uma pasta do Drive.
+ * Opcional (desligado até você ligar): buscar XMLs no Gmail, ler uma pasta do Drive e guardar comprovantes.
  */
 
 var CE_ABA_PENDENTES = "CE_Pendentes";
@@ -17,7 +17,7 @@ var CE_COL_REG = ["lote", "quando", "usuario", "aba", "linha", "gravado", "chave
 var CE_COL_IMP = ["origem", "id", "quando", "resultado"];
 var CE_CAMPOS_NOTA = ["data", "fornecedor", "cnpj", "numero", "chave", "total_nota"];
 /** Versão deste código. A mais nova fica no arquivo apps-script/VERSAO do repositório público do projeto. */
-var CE_VERSAO = "2026.12.2";
+var CE_VERSAO = "2026.12.3";
 var CE_URL_VERSAO = "https://raw.githubusercontent.com/gabrielfernandobc-sys/Ella-Home-care/main/apps-script/VERSAO";
 var CE_LINHAS_INDICE = 5000;
 
@@ -170,6 +170,27 @@ function ceTrava_() {
   return t;
 }
 
+/**
+ * Faz uma mudança com a trava. O flush vem ANTES de soltar: sem ele, a próxima pessoa (ou o próximo toque)
+ * poderia ler a revisão como estava antes e apagar a correção que acabou de ser feita.
+ */
+function ceComTrava_(fn) {
+  var trava = ceTrava_();
+  try {
+    var r = fn();
+    SpreadsheetApp.flush();
+    return r;
+  } finally {
+    trava.releaseLock();
+  }
+}
+
+/** Grava linhas nas abas internas sempre como texto (nunca viram fórmula). */
+function ceAcrescentarInterna_(sh, linhas) {
+  if (!linhas.length) return;
+  sh.getRange(sh.getLastRow() + 1, 1, linhas.length, linhas[0].length).setValues(linhas.map(function (l) { return l.map(ceTextoSeguro); }));
+}
+
 function ceTemDrive_() {
   return typeof Drive !== "undefined" && !!Drive.Files;
 }
@@ -207,6 +228,8 @@ function ceEstado() {
   base.ultimoLote = reg.length ? reg[reg.length - 1].lote : null;
   base.automacao = cfg.automacao || { gmail: false, marcador: "", pasta: false, avisarEmail: false };
   base.sefaz = !!cfg.sefaz;
+  base.comprovantes = !!cfg.comprovantes;
+  base.comprovantesId = cfg.comprovantesId || null;
   base.ultimaImportacao = ceJson_(PropertiesService.getUserProperties().getProperty("ce_ultima_importacao"), null);
   return base;
 }
@@ -273,7 +296,19 @@ function ceRegistrosPlanilha_(cfg, limite) {
   if (!sh || sh.getLastRow() <= cfg.linhaCabecalho) return { registros: [], sh: sh };
   var inicio = cfg.linhaCabecalho + 1;
   if (limite) inicio = Math.max(inicio, sh.getLastRow() - limite + 1);
-  var vals = sh.getRange(inicio, 1, sh.getLastRow() - inicio + 1, Math.max(sh.getLastColumn(), cfg.mapeamento.length)).getDisplayValues();
+  var faixa = sh.getRange(inicio, 1, sh.getLastRow() - inicio + 1, Math.max(sh.getLastColumn(), cfg.mapeamento.length));
+  var vals = faixa.getDisplayValues();
+  // Datas e números vêm da célula, não da tela: "nov/26" ou um valor arredondado não atrapalham.
+  var crus = faixa.getValues();
+  cfg.mapeamento.forEach(function (campo, c) {
+    var ehData = CE_DATAS.indexOf(campo) >= 0, ehNum = CE_NUMERICOS.indexOf(campo) >= 0;
+    if (!ehData && !ehNum) return;
+    vals.forEach(function (l, i) {
+      var v = crus[i][c];
+      if (ehData && Object.prototype.toString.call(v) === "[object Date]") l[c] = ceData(v) || l[c];
+      else if (ehNum && typeof v === "number") l[c] = v;
+    });
+  });
   return { registros: ceRegistrosDaGrade(vals, cfg.mapeamento), sh: sh };
 }
 
@@ -283,13 +318,50 @@ function ceIndice_(cfg) {
   var vazio = { chaves: {}, precos: {}, fornecedores: {}, categorias: {} };
   if (!sh) return vazio;
   var cache = CacheService.getUserCache();
-  var chave = "ce_idx_" + cePlanilha_().getId().slice(0, 20) + "_" + cfg.aba.slice(0, 40) + "_" + sh.getLastRow() + "_" + sh.getLastColumn();
+  var chave = "ce_idx3_" + (cache ? cache.get("ce_idx_versao") || "0" : "0") + "_" + cePlanilha_().getId().slice(0, 20) + "_" + cfg.aba.slice(0, 40) + "_" + sh.getLastRow() + "_" + sh.getLastColumn();
   var guardado = cache ? cache.get(chave) : null;
   if (guardado) return ceJson_(guardado, vazio);
   var idx = ceIndiceDaPlanilha(ceRegistrosPlanilha_(cfg, CE_LINHAS_INDICE).registros);
   var texto = JSON.stringify(idx);
   if (cache && texto.length < 95000) cache.put(chave, texto, 600);
   return idx;
+}
+
+/** Depois de lançar ou desfazer, o que estava guardado não vale mais. */
+function ceEsquecerIndice_() {
+  try { CacheService.getUserCache().put("ce_idx_versao", String(Date.now()), 21600); } catch (e) { /* sem cache */ }
+}
+
+// ---------------------------------------------------------------- comprovantes (opcional) no Drive da pessoa
+
+function cePastaPorNome_(mae, nome) {
+  var achadas = mae.getFoldersByName(nome);
+  return achadas.hasNext() ? achadas.next() : mae.createFolder(nome);
+}
+
+/** Guarda o arquivo da nota em "Compras Express — Comprovantes/AAAA-MM". Falhou = a nota não entra na revisão. */
+function ceGuardarComprovante_(cfg, nome, partes, data) {
+  try {
+    var mae = DriveApp.getFolderById(cfg.comprovantesId);
+    var pasta = cePastaPorNome_(mae, (ceData(data) || ceHoje_()).slice(0, 7));
+    return partes.map(function (p, i) {
+      var n = partes.length > 1 ? nome.replace(/(\.\w+)?$/, " (parte " + (i + 1) + ")$1") : nome;
+      return pasta.createFile(Utilities.newBlob(p.bytes, p.mime || "image/jpeg", n)).getId();
+    });
+  } catch (e) {
+    throw new Error("Não consegui guardar o comprovante no Drive, por isso a nota não entrou. Tente de novo ou desligue essa opção em Ajustes.");
+  }
+}
+
+function ceLinkDrive_(id) {
+  return "https://drive.google.com/file/d/" + id + "/view";
+}
+
+/** Manda para a lixeira só os comprovantes que o próprio app criou. */
+function ceJogarForaComprovantes_(ids) {
+  (ids || []).forEach(function (id) {
+    try { DriveApp.getFileById(id).setTrashed(true); } catch (e) { /* já não existe */ }
+  });
 }
 
 // ---------------------------------------------------------------- leitura dos arquivos
@@ -357,8 +429,9 @@ function ceAvisosPreco_(linhas, precos) {
 /**
  * Núcleo comum (celular, Gmail e pasta do Drive): lê, confere e põe na revisão.
  * partes: [{ bytes, mime }] — mais de uma parte = várias fotos da MESMA nota.
+ * origem (opcional): { link, driveId } de onde o arquivo já está guardado (Gmail ou pasta do Drive).
  */
-function ceProcessarConteudo_(nome, partes, codigo) {
+function ceProcessarConteudo_(nome, partes, codigo, origem) {
   var cfg = ceConfig_();
   if (!cfg || !cfg.aba) return { ok: false, mensagem: "Configure a planilha primeiro." };
   var dadosCodigo = codigo ? ceDadosDoCodigo(codigo) : null;
@@ -418,23 +491,39 @@ function ceProcessarConteudo_(nome, partes, codigo) {
   var probs = ceValidar(linhas, doc, { hoje: ceHoje_(), granularidade: cfg.granularidade || "item", mapeados: cfg.mapeamento.filter(Boolean) });
   var precos = ceAvisosPreco_(linhas, idx.precos);
   var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
-  var docInfo = JSON.stringify({ chaves: chaves, acrescimos: doc.acrescimos, desconto: doc.desconto, incertos: doc.incertos, avisos: doc.avisos || [], origem: doc.origem });
+  origem = origem || {};
+  var guardados = cfg.comprovantes && partes.length && !origem.driveId ? ceGuardarComprovante_(cfg, nome, partes, linhas[0].data) : [];
+  var links = origem.driveId ? [ceLinkDrive_(origem.driveId)] : guardados.map(ceLinkDrive_);
+  linhas.forEach(function (l) { l.comprovante = links.length ? links.join(" ") : null; });
+  var docInfo = JSON.stringify({
+    chaves: chaves, acrescimos: doc.acrescimos, desconto: doc.desconto, incertos: doc.incertos, avisos: doc.avisos || [], origem: doc.origem,
+    links: links.length ? links : origem.link ? [origem.link] : [], guardados: guardados,
+  });
   var novas = linhas.map(function (l, i) {
     var p = probs[i].concat(precos[i]);
     if (notas.length) p.push({ nivel: "info", msg: "Ajustado pelo que já está na planilha ou pelo que você ensinou: " + notas.join(", ") + "." });
+    var validades = (cfg.granularidade || "item") === "item" && doc.itens[i] ? doc.itens[i].validades || [] : [];
+    if (validades.length > 1) p.push({ nivel: "info", msg: "Este item veio com validades diferentes (" + validades.map(ceDataBR).join(", ") + "). Ficou a que vence primeiro." });
     return [Utilities.getUuid(), "revisao", arquivoId, nome, hash, docInfo, i, JSON.stringify(l), JSON.stringify(p), ceCor(p, !!duplicata), duplicata || "", false, false, new Date()];
   });
-  var trava = ceTrava_();
+  var deNovo;
   try {
-    // Confere de novo dentro da trava: dois envios do mesmo arquivo ao mesmo tempo não duplicam.
-    var deNovo = ceJaVisto_(hash);
-    if (deNovo) return deNovo;
-    sh.getRange(sh.getLastRow() + 1, 1, novas.length, CE_COL_PEND.length).setValues(novas);
-  } finally {
-    trava.releaseLock();
+    deNovo = ceComTrava_(function () {
+      // Confere de novo dentro da trava: dois envios do mesmo arquivo ao mesmo tempo não duplicam.
+      var visto = ceJaVisto_(hash);
+      if (!visto) ceAcrescentarInterna_(sh, novas);
+      return visto;
+    });
+  } catch (e) {
+    ceJogarForaComprovantes_(guardados);
+    throw e;
+  }
+  if (deNovo) {
+    ceJogarForaComprovantes_(guardados);
+    return deNovo;
   }
   var como = ehXml ? "XML lido" : doc.sefaz ? "Itens do site da Sefaz" : dadosCodigo && doc.chave ? "Código lido" : "Texto reconhecido";
-  return { ok: true, linhas: novas.length, mensagem: como + ": " + novas.length + " linha(s)" + (duplicata ? " — possível duplicata" : "") };
+  return { ok: true, linhas: novas.length, arquivoId: arquivoId, mensagem: como + ": " + novas.length + " linha(s)" + (duplicata ? " — possível duplicata" : "") };
 }
 
 /** Já está na revisão ou já foi lançado? (idempotência por "impressão digital" do arquivo) */
@@ -506,7 +595,10 @@ function ceProcessar(arq) {
 
 function cePendentes() {
   return ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND).map(function (p) {
+    var info = ceJson_(p.doc, {});
     return {
+      links: info.links || [],
+      origem: info.origem || "",
       id: p.id,
       arquivoId: p.arquivoId,
       arquivo: p.arquivo,
@@ -532,8 +624,17 @@ function ceRevalidarArquivo_(arquivoId) {
   var idx = ceIndice_(cfg);
   var reg = ceLerTabela_(CE_ABA_REGISTRO, CE_COL_REG).filter(function (r) { return !r.desfeito; });
   info.chaves = ceChavesDocumento(vals[0]);
-  var duplicata = ceAcharDuplicata_(info.chaves, idx.chaves, ceChavesInternas_(todas, reg, arquivoId));
-  var probs = ceValidar(vals, { acrescimos: info.acrescimos, desconto: info.desconto, incertos: info.incertos || [], avisos: info.avisos || [] }, {
+  // Parte desta mesma nota já foi lançada? O resto dela não é "repetida" de si mesma, nem precisa somar o total.
+  var daMesma = {}, parcial = false;
+  reg = reg.filter(function (r) {
+    if (r.hash !== linhas[0].hash) return true;
+    parcial = true;
+    ceJson_(r.chaves, []).forEach(function (k) { daMesma[k] = 1; });
+    return false;
+  });
+  var outrasChaves = info.chaves.filter(function (k) { return !daMesma[k]; });
+  var duplicata = ceAcharDuplicata_(outrasChaves, idx.chaves, ceChavesInternas_(todas, reg, arquivoId));
+  var probs = ceValidar(vals, { parcial: parcial, acrescimos: info.acrescimos, desconto: info.desconto, incertos: info.incertos || [], avisos: info.avisos || [] }, {
     hoje: ceHoje_(),
     granularidade: cfg.granularidade || "item",
     mapeados: cfg.mapeamento.filter(Boolean),
@@ -541,7 +642,9 @@ function ceRevalidarArquivo_(arquivoId) {
   var precos = ceAvisosPreco_(vals, idx.precos);
   var c0 = CE_COL_PEND.indexOf("doc") + 1;
   linhas.forEach(function (p, i) {
-    var pr = probs[i].concat(precos[i]);
+    // As notas informativas ("ajustado pelo que você ensinou") continuam aparecendo depois de uma correção.
+    var infos = ceJson_(p.problemas, []).filter(function (x) { return x.nivel === "info"; });
+    var pr = probs[i].concat(precos[i], infos);
     var cor = ceCor(pr, !!duplicata);
     var forcada = p.forcada === true && cor === "vermelho";
     var aprovada = p.aprovada === true && (cor !== "vermelho" || forcada);
@@ -552,13 +655,26 @@ function ceRevalidarArquivo_(arquivoId) {
 
 /** Edição de um campo. Campos da nota valem para todos os itens do mesmo arquivo. Ensina o de/para. */
 function ceEditar(id, campo, valor) {
+  return ceComTrava_(function () { return ceEditar_(id, campo, valor); });
+}
+
+function ceEditar_(id, campo, valor) {
   var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
   var todas = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND);
   var alvo = todas.filter(function (p) { return p.id === id; })[0];
   if (!alvo) throw new Error("Linha não encontrada.");
   var daNota = CE_CAMPOS_NOTA.indexOf(campo) >= 0;
-  var num = ["quantidade", "unitario", "total_item", "total_nota"].indexOf(campo) >= 0;
-  var limpo = valor === null || String(valor).trim() === "" ? null : num ? ceNumero(valor) : campo === "data" ? ceData(valor) || String(valor).trim() : String(valor).trim();
+  if (!CE_CAMPOS.some(function (c) { return c[0] === campo; }) || ["lote", "arquivo", "comprovante"].indexOf(campo) >= 0) throw new Error("Este campo não pode ser mudado.");
+  var texto = valor === null || valor === undefined ? "" : String(valor).trim();
+  var limpo = null;
+  if (texto && CE_NUMERICOS.indexOf(campo) >= 0) {
+    limpo = ceNumero(texto);
+    // Antes, um número mal digitado sumia sem aviso.
+    if (limpo === null) throw new Error(ceRotulo(campo) + ": “" + texto + "” não é um número. O valor anterior foi mantido.");
+  } else if (texto && CE_DATAS.indexOf(campo) >= 0) {
+    limpo = ceData(texto);
+    if (!limpo) throw new Error(ceRotulo(campo) + ": “" + texto + "” não é uma data. Use dia/mês/ano, como 05/11/2026.");
+  } else if (texto) limpo = texto;
   todas
     .filter(function (p) { return daNota ? p.arquivoId === alvo.arquivoId : p.id === id; })
     .forEach(function (p) {
@@ -572,7 +688,7 @@ function ceEditar(id, campo, valor) {
       sh.getRange(p._linha, CE_COL_PEND.indexOf("doc") + 1).setValue(JSON.stringify(info));
       sh.getRange(p._linha, CE_COL_PEND.indexOf("valores") + 1).setValue(JSON.stringify(v));
       if (p.id === id && (campo === "descricao" || campo === "fornecedor") && antes && limpo && ceNormalizar(antes) !== ceNormalizar(limpo)) {
-        ceAbaInterna_(CE_ABA_DEPARA, ["campo", "de", "para"]).appendRow([campo, ceNormalizar(antes), limpo]);
+        ceAcrescentarInterna_(ceAbaInterna_(CE_ABA_DEPARA, ["campo", "de", "para"]), [[campo, ceNormalizar(antes), limpo]]);
       }
     });
   if (campo === "cnpj" && limpo) ceFornecedorPeloCnpj_(alvo.arquivoId);
@@ -599,37 +715,121 @@ function ceFornecedorPeloCnpj_(arquivoId) {
 }
 
 function ceAprovar(id, aprovada, forcar) {
-  var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
-  var p = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND).filter(function (x) { return x.id === id; })[0];
-  if (!p) throw new Error("Linha não encontrada.");
-  if (aprovada && p.cor === "vermelho" && !forcar) throw new Error("Linha vermelha: corrija ou use “Lançar mesmo assim”.");
-  sh.getRange(p._linha, CE_COL_PEND.indexOf("aprovada") + 1, 1, 2).setValues([[!!aprovada, !!(aprovada && p.cor === "vermelho" && forcar)]]);
-  return cePendentes();
+  return ceComTrava_(function () {
+    var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
+    var p = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND).filter(function (x) { return x.id === id; })[0];
+    if (!p) throw new Error("Linha não encontrada.");
+    if (aprovada && p.cor === "vermelho" && !forcar) throw new Error("Linha vermelha: corrija ou use “Lançar mesmo assim”.");
+    sh.getRange(p._linha, CE_COL_PEND.indexOf("aprovada") + 1, 1, 2).setValues([[!!aprovada, !!(aprovada && p.cor === "vermelho" && forcar)]]);
+    return cePendentes();
+  });
+}
+
+/** Várias caixinhas de uma vez: { id: true/false }. Linha vermelha nunca é marcada por aqui. */
+function ceAprovarVarias(mapa) {
+  return ceComTrava_(function () {
+    var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
+    ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND).forEach(function (p) {
+      if (!Object.prototype.hasOwnProperty.call(mapa || {}, p.id)) return;
+      var sim = mapa[p.id] === true;
+      if (sim && p.cor === "vermelho") return;
+      sh.getRange(p._linha, CE_COL_PEND.indexOf("aprovada") + 1, 1, 2).setValues([[sim, false]]);
+    });
+    return cePendentes();
+  });
 }
 
 /** Só marca as caixinhas das verdes. Lançar continua exigindo o clique. */
 function ceAprovarVerdes() {
-  var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
-  ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND).forEach(function (p) {
-    if (p.cor === "verde" && p.aprovada !== true) sh.getRange(p._linha, CE_COL_PEND.indexOf("aprovada") + 1).setValue(true);
+  return ceComTrava_(function () {
+    var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
+    ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND).forEach(function (p) {
+      if (p.cor === "verde" && p.aprovada !== true) sh.getRange(p._linha, CE_COL_PEND.indexOf("aprovada") + 1).setValue(true);
+    });
+    return cePendentes();
   });
-  return cePendentes();
+}
+
+/** Quem estava vermelha por repetir um arquivo que saiu da revisão é conferida de novo. */
+function ceReverRepetidas_() {
+  var ids = {};
+  ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND).forEach(function (p) {
+    if (/^Repetida: na revisão/.test(p.duplicata)) ids[p.arquivoId] = 1;
+  });
+  Object.keys(ids).forEach(ceRevalidarArquivo_);
 }
 
 /** Tira um arquivo da revisão (não mexe na planilha). */
 function ceDescartarArquivo(arquivoId) {
-  var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
-  ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND)
-    .filter(function (p) { return p.arquivoId === arquivoId; })
-    .map(function (p) { return p._linha; })
-    .sort(function (a, b) { return b - a; })
-    .forEach(function (n) { sh.deleteRow(n); });
-  return cePendentes();
+  return ceComTrava_(function () {
+    var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
+    var linhas = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND).filter(function (p) { return p.arquivoId === arquivoId; });
+    if (!linhas.length) return cePendentes();
+    linhas
+      .map(function (p) { return p._linha; })
+      .sort(function (a, b) { return b - a; })
+      .forEach(function (n) { sh.deleteRow(n); });
+    // Se parte da nota já foi lançada, o comprovante dela continua guardado.
+    var jaLancada = ceLerTabela_(CE_ABA_REGISTRO, CE_COL_REG).some(function (r) { return r.hash === linhas[0].hash && !r.desfeito; });
+    if (!jaLancada) ceJogarForaComprovantes_(ceJson_(linhas[0].doc, {}).guardados);
+    ceReverRepetidas_();
+    return cePendentes();
+  });
+}
+
+/** Item que a foto não pegou: linha vazia (amarela) na mesma nota, para preencher à mão. */
+function ceAdicionarItem(arquivoId) {
+  return ceComTrava_(function () {
+    var cfg = ceConfig_();
+    if ((cfg.granularidade || "item") === "nota") throw new Error("Na sua planilha cada linha é uma nota inteira: não há itens para adicionar.");
+    var linhas = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND).filter(function (p) { return p.arquivoId === arquivoId; });
+    if (!linhas.length) throw new Error("Esta nota não está mais na revisão.");
+    var base = linhas[0], v = ceJson_(base.valores, {}), novo = {};
+    CE_CAMPOS_NOTA.concat(["arquivo", "lote", "comprovante"]).forEach(function (c) { novo[c] = v[c] === undefined ? null : v[c]; });
+    ["descricao", "categoria", "quantidade", "unidade", "unitario", "total_item", "lote_produto", "validade"].forEach(function (c) { novo[c] = null; });
+    var indice = Math.max.apply(null, linhas.map(function (p) { return Number(p.indice) || 0; })) + 1;
+    ceAcrescentarInterna_(ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND), [
+      [Utilities.getUuid(), "revisao", arquivoId, base.arquivo, base.hash, base.doc, indice, JSON.stringify(novo), "[]", "amarelo", base.duplicata || "", false, false, new Date()],
+    ]);
+    ceRevalidarArquivo_(arquivoId);
+    return cePendentes();
+  });
+}
+
+/** Tira um item da revisão (ex.: linha que não era produto). Se era o único, use "Tirar esta nota". */
+function ceRemoverItem(id) {
+  return ceComTrava_(function () {
+    var todas = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND);
+    var alvo = todas.filter(function (p) { return p.id === id; })[0];
+    if (!alvo) return cePendentes();
+    if (todas.filter(function (p) { return p.arquivoId === alvo.arquivoId; }).length < 2) throw new Error("Este é o único item. Para tirar, use “Tirar esta nota da revisão”.");
+    ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND).deleteRow(alvo._linha);
+    ceRevalidarArquivo_(alvo.arquivoId);
+    return cePendentes();
+  });
+}
+
+/** Compra sem nota (ou que o leitor não entendeu): começa vazia e passa pela mesma conferência. */
+function ceNovaManual() {
+  return ceComTrava_(function () {
+    var cfg = ceConfig_();
+    if (!cfg || !cfg.aba) throw new Error("Configure a planilha primeiro.");
+    var id = Utilities.getUuid();
+    var nome = "Digitada à mão em " + ceDataBR(ceHoje_());
+    var linha = ceLinhasDoDocumento({ data: null, fornecedor: null, cnpj: null, numero: null, chave: null, total: null, itens: [] }, { granularidade: cfg.granularidade || "item", arquivo: nome, lote: "revisao" })[0];
+    var info = JSON.stringify({ chaves: [], acrescimos: 0, desconto: 0, incertos: [], avisos: [], origem: "manual", links: [], guardados: [] });
+    ceAcrescentarInterna_(ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND), [
+      [Utilities.getUuid(), "revisao", id, nome, "manual-" + id, info, 0, JSON.stringify(linha), "[]", "amarelo", "", false, false, new Date()],
+    ]);
+    ceRevalidarArquivo_(id);
+    return cePendentes();
+  });
 }
 
 // ---------------------------------------------------------------- lançar (só acrescenta) e desfazer
 
-function ceLancar() {
+/** ids: as linhas que a pessoa está vendo marcadas na tela. Nada além delas é lançado. */
+function ceLancar(ids) {
   var trava = ceTrava_();
   try {
     var cfg = ceConfig_();
@@ -637,7 +837,7 @@ function ceLancar() {
     if (!sh) throw new Error("A aba “" + cfg.aba + "” não existe mais. Configure de novo.");
     var shPend = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
     var aprovadas = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND).filter(function (p) {
-      return p.aprovada === true && (p.cor !== "vermelho" || p.forcada === true);
+      return p.aprovada === true && (p.cor !== "vermelho" || p.forcada === true) && (!ids || ids.indexOf(p.id) >= 0);
     });
     if (!aprovadas.length) return { lancadas: 0, mensagem: "Nenhuma linha aprovada." };
 
@@ -653,60 +853,97 @@ function ceLancar() {
     var proibidas = (cfg.colunasFormula || []).concat(a.colunasFormula);
     var depois = a.ultimaLinha;
 
-    // 1) Linhas novas logo depois da última com dados (antes dos totais), com o formato da linha de cima.
-    sh.insertRowsAfter(depois, n);
-    if (depois > cfg.linhaCabecalho) {
-      var origem = sh.getRange(depois, 1, 1, ultCol);
-      var destino = sh.getRange(depois + 1, 1, n, ultCol);
-      origem.copyTo(destino, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
-      origem.copyTo(destino, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
-      a.colunasFormula.forEach(function (c) {
-        if (forms[depois - 1][c]) sh.getRange(depois, c + 1).copyTo(sh.getRange(depois + 1, c + 1, n, 1), SpreadsheetApp.CopyPasteType.PASTE_FORMULA, false);
-      });
-    }
-
-    // 2) Valores, coluna por coluna (nunca nas colunas com fórmula).
+    var inseriu = false;
     var gravados = aprovadas.map(function () { return {}; });
-    cfg.mapeamento.forEach(function (campo, c) {
-      if (!campo || proibidas.indexOf(c) >= 0) return;
-      var coluna = aprovadas.map(function (p, i) {
-        var v = ceJson_(p.valores, {});
-        if (campo === "lote") v.lote = lote;
-        var cel = ceValorCelula(campo, v[campo]);
-        gravados[i][c] = Object.prototype.toString.call(cel) === "[object Date]" ? ceData(cel) : cel;
-        return [cel];
-      });
-      sh.getRange(depois + 1, c + 1, n, 1).setValues(coluna);
-    });
+    try {
+      // 1) Linhas novas logo depois da última com dados (antes dos totais), com o formato da linha de cima.
+      sh.insertRowsAfter(depois, n);
+      inseriu = true;
+      if (depois > cfg.linhaCabecalho) {
+        var origem = sh.getRange(depois, 1, 1, ultCol);
+        var destino = sh.getRange(depois + 1, 1, n, ultCol);
+        origem.copyTo(destino, SpreadsheetApp.CopyPasteType.PASTE_FORMAT, false);
+        origem.copyTo(destino, SpreadsheetApp.CopyPasteType.PASTE_DATA_VALIDATION, false);
+        a.colunasFormula.forEach(function (c) {
+          if (forms[depois - 1][c]) sh.getRange(depois, c + 1).copyTo(sh.getRange(depois + 1, c + 1, n, 1), SpreadsheetApp.CopyPasteType.PASTE_FORMULA, false);
+        });
+      }
 
-    // 3) A soma da linha de totais passa a incluir as linhas novas.
-    if (a.linhaTotais && depois > cfg.linhaCabecalho) {
-      var linTot = a.linhaTotais + n;
-      var fTot = sh.getRange(linTot, 1, 1, ultCol).getFormulas()[0];
-      fTot.forEach(function (f, c) {
-        if (!f) return;
-        var novo = ceEstenderIntervalos(f, depois, depois + n);
-        if (novo !== f) sh.getRange(linTot, c + 1).setFormula(novo);
+      // 2) Valores, coluna por coluna (nunca nas colunas com fórmula).
+      cfg.mapeamento.forEach(function (campo, c) {
+        if (!campo || proibidas.indexOf(c) >= 0) return;
+        var coluna = aprovadas.map(function (p, i) {
+          var v = ceJson_(p.valores, {});
+          if (campo === "lote") v.lote = lote;
+          var cel = ceValorCelula(campo, v[campo]);
+          gravados[i][c] = Object.prototype.toString.call(cel) === "[object Date]" ? ceData(cel) : cel;
+          return [cel];
+        });
+        sh.getRange(depois + 1, c + 1, n, 1).setValues(coluna);
       });
+
+      // 3) A soma da linha de totais passa a incluir as linhas novas.
+      if (a.linhaTotais && depois > cfg.linhaCabecalho) {
+        var linTot = a.linhaTotais + n;
+        var fTot = sh.getRange(linTot, 1, 1, ultCol).getFormulas()[0];
+        fTot.forEach(function (f, c) {
+          if (!f) return;
+          var novo = ceEstenderIntervalos(f, depois, depois + n);
+          if (novo !== f) sh.getRange(linTot, c + 1).setFormula(novo);
+        });
+      }
+
+      // Aqui o Google confirma a gravação (ex.: recusa um valor fora da lista permitida da coluna).
+      SpreadsheetApp.flush();
+
+      // 4) Registro (para rastrear e desfazer) e limpeza da revisão.
+      var shReg = ceAbaInterna_(CE_ABA_REGISTRO, CE_COL_REG);
+      var usuario = "";
+      try { usuario = Session.getActiveUser().getEmail() || ""; } catch (e) { usuario = ""; }
+      var agora = new Date();
+      var reg = aprovadas.map(function (p, i) {
+        return [lote, agora, usuario, cfg.aba, depois + 1 + i, JSON.stringify(gravados[i]), JSON.stringify(ceJson_(p.doc, {}).chaves || []), p.hash, p.arquivo, ""];
+      });
+      ceAcrescentarInterna_(shReg, reg);
+    } catch (e) {
+      var motivo = " (" + (e && e.message ? e.message : e) + ")";
+      if (inseriu && !ceTirarLinhasNovas_(sh, depois, gravados, ultCol, a.colunasFormula)) {
+        throw new Error("O lançamento falhou no meio. Confira na planilha as linhas " + (depois + 1) + " a " + (depois + n) + " antes de tentar de novo." + motivo);
+      }
+      throw new Error("Não deu para lançar. A planilha ficou como estava e suas linhas continuam na revisão." + motivo);
     }
-
-    // 4) Registro (para rastrear e desfazer) e limpeza da revisão.
-    var shReg = ceAbaInterna_(CE_ABA_REGISTRO, CE_COL_REG);
-    var usuario = "";
-    try { usuario = Session.getActiveUser().getEmail() || ""; } catch (e) { usuario = ""; }
-    var agora = new Date();
-    var reg = aprovadas.map(function (p, i) {
-      return [lote, agora, usuario, cfg.aba, depois + 1 + i, JSON.stringify(gravados[i]), JSON.stringify(ceJson_(p.doc, {}).chaves || []), p.hash, p.arquivo, ""];
-    });
-    shReg.getRange(shReg.getLastRow() + 1, 1, reg.length, CE_COL_REG.length).setValues(reg);
     aprovadas
       .map(function (p) { return p._linha; })
       .sort(function (x, y) { return y - x; })
       .forEach(function (l) { shPend.deleteRow(l); });
+    ceEsquecerIndice_();
+    ceReverRepetidas_();
     SpreadsheetApp.flush();
     return { lancadas: n, lote: lote, mensagem: n + " linha(s) lançada(s) na aba “" + cfg.aba + "”, linhas " + (depois + 1) + " a " + (depois + n) + "." };
   } finally {
     trava.releaseLock();
+  }
+}
+
+/**
+ * O lançamento falhou no meio: tira as linhas que acabaram de ser criadas, e só se cada uma está vazia ou com
+ * exatamente o que o app gravou. Na dúvida, não apaga nada (devolve false).
+ */
+function ceTirarLinhasNovas_(sh, depois, gravados, ultCol, colunasFormula) {
+  try {
+    var faixa = sh.getRange(depois + 1, 1, gravados.length, ultCol);
+    var tela = faixa.getDisplayValues(), crus = faixa.getValues();
+    var nossas = gravados.every(function (g, i) {
+      return tela[i].every(function (v, c) {
+        return v === "" || colunasFormula.indexOf(c) >= 0 || (g[c] !== undefined && (ceConfere(g[c], v) || ceConfereValor(g[c], crus[i][c])));
+      });
+    });
+    if (!nossas) return false;
+    for (var x = gravados.length; x > 0; x--) sh.deleteRow(depois + x);
+    SpreadsheetApp.flush();
+    return true;
+  } catch (e) {
+    return false;
   }
 }
 
@@ -721,11 +958,13 @@ function ceDesfazer() {
     var sh = cePlanilha_().getSheetByName(doLote[0].aba);
     if (!sh) throw new Error("A aba do lote não existe mais. Nada foi desfeito.");
     var ultCol = sh.getLastColumn();
-    var tela = sh.getRange(1, 1, Math.max(sh.getLastRow(), 1), ultCol).getDisplayValues();
+    var faixa = sh.getRange(1, 1, Math.max(sh.getLastRow(), 1), ultCol);
+    var tela = faixa.getDisplayValues();
+    var crus = faixa.getValues();
     var confere = function (linha, gravado) {
       var l = tela[linha - 1];
       if (!l) return false;
-      return Object.keys(gravado).every(function (c) { return ceConfere(gravado[c], l[+c]); });
+      return Object.keys(gravado).every(function (c) { return ceConfere(gravado[c], l[+c]) || ceConfereValor(gravado[c], crus[linha - 1][+c]); });
     };
     var usadas = {};
     var alvo = doLote.map(function (r) {
@@ -742,6 +981,8 @@ function ceDesfazer() {
     alvo.sort(function (x, y) { return y - x; }).forEach(function (l) { sh.deleteRow(l); });
     var shReg = ceAbaInterna_(CE_ABA_REGISTRO, CE_COL_REG);
     doLote.forEach(function (r) { shReg.getRange(r._linha, CE_COL_REG.indexOf("desfeito") + 1).setValue(new Date()); });
+    ceEsquecerIndice_();
+    SpreadsheetApp.flush();
     return { removidas: alvo.length, mensagem: alvo.length + " linha(s) do lote " + lote + " removida(s) da planilha." };
   } finally {
     trava.releaseLock();
@@ -751,13 +992,14 @@ function ceDesfazer() {
 function ceHistorico() {
   var lotes = {};
   ceLerTabela_(CE_ABA_REGISTRO, CE_COL_REG).forEach(function (r) {
-    var l = (lotes[r.lote] = lotes[r.lote] || { lote: r.lote, quando: r.quando, linhas: 0, desfeito: !!r.desfeito, aba: r.aba });
+    var l = (lotes[r.lote] = lotes[r.lote] || { lote: r.lote, quando: r.quando, linhas: 0, desfeito: !!r.desfeito, aba: r.aba, arquivos: [] });
     l.linhas++;
+    if (r.arquivo && l.arquivos.indexOf(r.arquivo) < 0) l.arquivos.push(r.arquivo);
   });
   return Object.keys(lotes)
     .map(function (k) {
       var l = lotes[k];
-      return { lote: l.lote, quando: Utilities.formatDate(new Date(l.quando), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm"), linhas: l.linhas, desfeito: l.desfeito, aba: l.aba };
+      return { lote: l.lote, quando: Utilities.formatDate(new Date(l.quando), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm"), linhas: l.linhas, desfeito: l.desfeito, aba: l.aba, arquivos: l.arquivos };
     })
     .reverse()
     .slice(0, 30);
@@ -770,6 +1012,25 @@ function ceResumo(mes) {
   if (!cfg || !cfg.aba) throw new Error("Configure a planilha primeiro.");
   if (!/^\d{4}-\d{2}$/.test(String(mes || ""))) mes = ceHoje_().slice(0, 7);
   return ceResumir(ceRegistrosPlanilha_(cfg).registros, mes, cfg.granularidade);
+}
+
+// ---------------------------------------------------------------- produtos (só lê a planilha)
+
+/** Sem busca: o que talvez esteja na hora de repor e as validades próximas. Com busca: histórico de preço. */
+function ceProdutos(busca) {
+  var cfg = ceConfig_();
+  if (!cfg || !cfg.aba) throw new Error("Configure a planilha primeiro.");
+  var tem = function (c) { return cfg.mapeamento.indexOf(c) >= 0; };
+  var res = { porItem: cfg.granularidade !== "nota" && tem("descricao") && tem("data"), temPreco: tem("unitario"), temValidade: tem("validade") };
+  if (!res.porItem) return res;
+  var registros = ceRegistrosPlanilha_(cfg).registros, hoje = ceHoje_();
+  if (String(busca || "").trim()) {
+    res.busca = ceConsultarProdutos(registros, busca, hoje);
+  } else {
+    res.repor = ceHoraDeRepor(registros, hoje);
+    res.validades = res.temValidade ? ceValidadesProximas(registros, hoje, 90) : [];
+  }
+  return res;
 }
 
 // ---------------------------------------------------------------- automático: Gmail e pasta do Drive
@@ -789,6 +1050,8 @@ function ceSalvarAutomacao(op) {
     avisarEmail: !!op.avisarEmail,
   };
   cfg.sefaz = !!op.sefaz;
+  cfg.comprovantes = !!op.comprovantes;
+  if (cfg.comprovantes && !cfg.comprovantesId) cfg.comprovantesId = DriveApp.createFolder("Compras Express — Comprovantes").getId();
   if (auto.pasta && !auto.pastaId) {
     var pasta = DriveApp.createFolder("Notas a lançar (Compras Express)");
     auto.pastaId = pasta.getId();
@@ -848,17 +1111,17 @@ function ceBuscarAgora() {
   var shImp = ceAbaInterna_(CE_ABA_IMPORTADOS, CE_COL_IMP);
   var res = { quando: new Date().toISOString(), lidos: 0, linhas: 0, problemas: 0, restam: false, detalhes: [] };
   var registrar = function (origem, id, nome, r) {
-    shImp.appendRow([origem, id, new Date(), r.ok ? "ok" : r.mensagem]);
+    ceAcrescentarInterna_(shImp, [[origem, id, new Date(), r.ok ? "ok" : r.mensagem]]);
     vistos[origem + "|" + id] = 1;
     res.lidos++;
     if (r.ok) res.linhas += r.linhas;
     else if (!r.repetido) res.problemas++;
     res.detalhes.push((r.ok ? "✅ " : r.repetido ? "↩️ " : "⚠️ ") + nome + ": " + r.mensagem);
   };
-  var processar = function (origem, id, nome, blob) {
+  var processar = function (origem, id, nome, blob, onde) {
     var r;
     try {
-      r = ceProcessarConteudo_(nome, [{ bytes: blob.getBytes(), mime: blob.getContentType() }], null);
+      r = ceProcessarConteudo_(nome, [{ bytes: blob.getBytes(), mime: blob.getContentType() }], null, onde);
     } catch (e) {
       r = { ok: false, mensagem: e && e.message ? e.message : "Erro ao ler." };
     }
@@ -885,7 +1148,7 @@ function ceBuscarAgora() {
         var id = msg.id + ":" + anexos[k].indice;
         if (vistos["gmail|" + id]) continue;
         var dados = anexos[k].dados || Gmail.Users.Messages.Attachments.get("me", msg.id, anexos[k].anexoId).data;
-        processar("gmail", id, nome, Utilities.newBlob(Utilities.base64DecodeWebSafe(dados), ehXml ? "text/xml" : "application/pdf", nome));
+        processar("gmail", id, nome, Utilities.newBlob(Utilities.base64DecodeWebSafe(dados), ehXml ? "text/xml" : "application/pdf", nome), { link: "https://mail.google.com/mail/u/0/#all/" + encodeURIComponent(msg.id) });
       }
     }
   }
@@ -896,7 +1159,7 @@ function ceBuscarAgora() {
       var f = arquivos.next();
       if (vistos["pasta|" + f.getId()]) continue;
       if (!/\.(xml|pdf|jpe?g|png|webp|heic)$/i.test(f.getName()) && !/^image\/|pdf|xml/.test(f.getMimeType())) continue;
-      processar("pasta", f.getId(), f.getName(), f.getBlob());
+      processar("pasta", f.getId(), f.getName(), f.getBlob(), { driveId: f.getId() });
     }
   }
 
@@ -955,6 +1218,11 @@ function ceTestarTudo() {
     }
     Gmail.Users.Labels.list("me");
     return { detalhe: "acesso de leitura funcionando" };
+  });
+  testar("Guardar comprovantes", function () {
+    if (!cfg || !cfg.comprovantes) return { ok: null, detalhe: "desligado" };
+    if (DriveApp.getFolderById(cfg.comprovantesId).isTrashed()) throw new Error("A pasta dos comprovantes está na lixeira do Drive. Restaure a pasta.");
+    return { detalhe: "pasta encontrada" };
   });
   testar("Busca automática", function () {
     var auto = (cfg && cfg.automacao) || {};

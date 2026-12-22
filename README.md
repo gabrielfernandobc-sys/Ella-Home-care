@@ -12,7 +12,7 @@ O app lê a nota, mostra tudo para você **conferir e aprovar** e só então acr
 | Custo | **zero** | o Google é grátis; a leitura por IA é paga |
 | Instalação | uns 10 minutos, ou só abrir um link (modo "link único") | Node.js, projeto no Google Cloud e chave da IA |
 | Lê | XML, código de barras/QR Code, fotos, prints e PDFs (leitor de texto grátis do Google) | o mesmo, com IA (melhor em fotos ruins) |
-| Extras | busca no Gmail e no Drive, resumo do mês, alerta de preço, funciona sem internet | relatórios, exportação .xlsx, comprovantes no Drive |
+| Extras | busca no Gmail e no Drive, resumo do mês, histórico de preço, hora de repor, lote e validade, comprovantes, funciona sem internet | relatórios, exportação .xlsx, comprovantes no Drive |
 
 👉 **Para a maioria das pessoas: [versão para celular](apps-script/LEIAME.md).**
 O restante desta página é sobre a versão de computador.

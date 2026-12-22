@@ -90,6 +90,12 @@ function ceDataBR(iso) {
   return r ? r[3] + "/" + r[2] + "/" + r[1] : iso || "";
 }
 
+/** Dias de "de" até "ate" (AAAA-MM-DD). */
+function ceDias(de, ate) {
+  var x = de.split("-"), y = ate.split("-");
+  return Math.round((Date.UTC(+y[0], +y[1] - 1, +y[2]) - Date.UTC(+x[0], +x[1] - 1, +x[2])) / 86400000);
+}
+
 function ceMoeda(n) {
   if (n === null || n === undefined || !isFinite(n)) return "";
   var s = Math.abs(n).toFixed(2).split(".");
@@ -186,7 +192,18 @@ function ceMascarar(t) {
   if (!t) return t;
   return String(t)
     .replace(/\b\d{3}\.\d{3}\.\d{3}-\d{2}\b/g, "[CPF removido]")
+    .replace(/\bCPF\b[^\d\n]{0,12}\d{3}[ .]?\d{3}[ .]?\d{3}[ -]?\d{2}(?!\d)/gi, "[CPF removido]")
     .replace(/\b(paciente|prontu[aá]rio|leito|cart[aã]o\s+sus|cns)\b\s*[:\-]?\s*[^\n;|]*/gi, "$1: [removido]");
+}
+
+/** Nome de produto do XML: há fornecedor que escreve o paciente ali. "Lençol para leito" fica como está. */
+function ceMascararProduto(t) {
+  if (!t) return t;
+  return String(t)
+    .replace(/\b(?:CPF\b[^\d]{0,12})?\d{3}\.\d{3}\.\d{3}-\d{2}\b/gi, "[CPF removido]")
+    .replace(/\bCPF\b[^\d]{0,12}\d{11}(?!\d)/gi, "[CPF removido]")
+    .replace(/\b(paciente|pac|prontu[aá]rio|cart[aã]o\s+sus|cns)\b\.?\s*[:\-]\s*[^;|]*/gi, "$1: [removido]")
+    .trim();
 }
 
 // ---------------------------------------------------------------- XML da NF-e (sem IA, 100% fiel)
@@ -199,6 +216,9 @@ function ceEntidades(s) {
     .replace(/&apos;/g, "'")
     .replace(/&#(\d+);/g, function (_m, n) {
       return String.fromCharCode(Number(n));
+    })
+    .replace(/&#x([0-9a-f]+);/gi, function (_m, n) {
+      return String.fromCharCode(parseInt(n, 16));
     })
     .replace(/&amp;/g, "&");
 }
@@ -235,8 +255,17 @@ function ceLerXml(texto) {
   };
   var itens = ceBlocos(inf, "det").map(function (det) {
     var p = ceTag(det, "prod") || "";
-    var desc = ceTag(p, "xProd");
+    var desc = ceMascararProduto(ceTag(p, "xProd"));
+    // Rastreabilidade (medicamentos e materiais): lote e validade vêm prontos no XML.
+    var rastros = ceBlocos(p, "rastro").map(function (r) {
+      return { lote: ceTag(r, "nLote"), validade: ceData(ceTag(r, "dVal")) };
+    });
+    var lotes = rastros.map(function (r) { return r.lote; }).filter(Boolean);
+    var vals = rastros.map(function (r) { return r.validade; }).filter(Boolean).sort();
     return {
+      lote_produto: lotes.length ? lotes.join("; ") : null,
+      validade: vals[0] || null,
+      validades: vals.filter(function (v, i) { return vals.indexOf(v) === i; }),
       descricao: desc,
       quantidade: num(p, "qCom"),
       unidade: ceTag(p, "uCom"),
@@ -443,9 +472,14 @@ var CE_CAMPOS = [
   ["unitario", "Valor unitário"],
   ["total_item", "Valor total do item"],
   ["total_nota", "Total da nota"],
+  ["lote_produto", "Lote do produto (fabricante)"],
+  ["validade", "Validade do produto"],
   ["arquivo", "Arquivo de origem"],
-  ["lote", "ID do lote"],
+  ["comprovante", "Link do comprovante"],
+  ["lote", "ID do lote (do app)"],
 ];
+var CE_NUMERICOS = ["quantidade", "unitario", "total_item", "total_nota"];
+var CE_DATAS = ["data", "validade"];
 
 var CE_OBRIGATORIOS = ["data", "fornecedor", "descricao", "total_item"];
 
@@ -473,11 +507,13 @@ function ceLinhasDoDocumento(doc, opcoes) {
         unidade: null,
         unitario: null,
         total_item: doc.total,
+        lote_produto: null,
+        validade: null,
       }),
     ];
   }
   if (!doc.itens.length) {
-    return [Object.assign({}, base, { descricao: null, categoria: null, quantidade: null, unidade: null, unitario: null, total_item: null })];
+    return [Object.assign({}, base, { descricao: null, categoria: null, quantidade: null, unidade: null, unitario: null, total_item: null, lote_produto: null, validade: null })];
   }
   return doc.itens.map(function (i) {
     return Object.assign({}, base, {
@@ -487,6 +523,8 @@ function ceLinhasDoDocumento(doc, opcoes) {
       unidade: i.unidade,
       unitario: i.unitario,
       total_item: i.total,
+      lote_produto: i.lote_produto || null,
+      validade: i.validade || null,
     });
   });
 }
@@ -505,7 +543,7 @@ function ceValidar(linhas, doc, opcoes) {
   var p0 = linhas[0] || {};
   if (p0.cnpj && !ceCnpjValido(p0.cnpj)) probs.push({ nivel: "erro", campo: "cnpj", msg: "CNPJ inválido (dígito verificador não confere)." });
   if (p0.data && hoje && p0.data > hoje) probs.push({ nivel: "erro", campo: "data", msg: "Data no futuro (" + ceDataBR(p0.data) + ")." });
-  if (opcoes.granularidade !== "nota" && p0.total_nota !== null && p0.total_nota !== undefined && linhas.length) {
+  if (opcoes.granularidade !== "nota" && !doc.parcial && p0.total_nota !== null && p0.total_nota !== undefined && linhas.length) {
     var valores = linhas.map(function (l) {
       return l.total_item;
     });
@@ -540,6 +578,10 @@ function ceValidar(linhas, doc, opcoes) {
     if (l.quantidade != null && l.unitario != null && l.total_item != null && Math.abs(l.quantidade * l.unitario - l.total_item) > Math.max(0.02, Math.abs(l.total_item) * 0.005)) {
       p.push({ nivel: "aviso", campo: "total_item", msg: "Quantidade × unitário não bate com o total do item." });
     }
+    var iso = ceData(l.validade);
+    if (iso && hoje && ceDias(hoje, iso) <= 30) {
+      p.push({ nivel: "aviso", campo: "validade", msg: iso < hoje ? "Produto vencido em " + ceDataBR(iso) + ". Confira." : "Validade curta: vence em " + ceDataBR(iso) + ". Confira." });
+    }
     return p;
   });
 }
@@ -568,6 +610,22 @@ function ceConfere(gravado, naTela) {
   var iso = ceData(g);
   if (iso && /^\d{4}-\d{2}-\d{2}$/.test(g)) return ceData(t) === iso || ceData(t.replace(/^(\d{1,2})\/(\d{1,2})\/(\d{2})$/, "$1/$2/20$3")) === iso;
   return g.trim() === t;
+}
+
+/** Como ceConfere, mas olhando o valor guardado: um formato que arredonda ou abrevia não atrapalha o desfazer. */
+function ceConfereValor(gravado, valor) {
+  if (typeof gravado === "number") return typeof valor === "number" && Math.abs(valor - gravado) < 1e-9;
+  if (Object.prototype.toString.call(valor) === "[object Date]") return ceData(valor) === String(gravado);
+  return false;
+}
+
+/**
+ * Texto que vai para as abas internas do app. Um nome de anexo como "=IMPORTXML(…)" viria de um e-mail de
+ * qualquer pessoa: com o apóstrofo, fica sempre como texto e nunca vira fórmula, número ou data.
+ */
+function ceTextoSeguro(v) {
+  if (typeof v !== "string") return v;
+  return /^[=+\-@']/.test(v) || /^[\d.,/%:\seE-]+$/.test(v) ? "'" + v : v;
 }
 
 // ---------------------------------------------------------------- duplicatas
@@ -617,6 +675,9 @@ var CE_SINONIMOS = {
   total_item: ["valor total", "vl total", "vlr total", "total", "valor", "total item", "valor do item", "subtotal"],
   total_nota: ["total da nota", "total nf", "total nota", "valor da nota", "valor nota", "valor nf"],
   arquivo: ["arquivo", "arquivo de origem", "origem", "documento de origem"],
+  lote_produto: ["lote do produto", "lote produto", "lote fabricante", "lote do fabricante", "n lote", "numero do lote"],
+  validade: ["validade", "data de validade", "data validade", "dt validade", "val"],
+  comprovante: ["comprovante", "link", "link do comprovante", "link da nota", "anexo"],
   lote: ["lote", "id lote", "id do lote", "id lancamento"],
 };
 
@@ -649,6 +710,9 @@ function ceProporMapeamento(cabecalhos, granularidade, colunasFormula) {
       if (n > 0) cands.push({ col: col, campo: campo, n: n });
     });
   });
+  // Planilha com coluna de validade: "Lote" ali é o lote do fabricante, não o do app.
+  var temValidade = cabecalhos.some(function (c) { return cePontuar(c, "validade", granularidade) >= 50; });
+  if (temValidade) cands.forEach(function (c) { if (c.campo === "lote" && ceNormalizar(cabecalhos[c.col]) === "lote") c.campo = "lote_produto"; });
   cands.sort(function (a, b) { return b.n - a.n || a.col - b.col; });
   var mapa = cabecalhos.map(function () { return null; });
   var usados = {};
@@ -734,11 +798,11 @@ function ceEstenderIntervalos(formula, fimAntigo, fimNovo) {
  */
 function ceValorCelula(campo, v) {
   if (v === null || v === undefined || v === "") return "";
-  if (campo === "data") {
+  if (CE_DATAS.indexOf(campo) >= 0) {
     var iso = ceData(v);
     if (iso) { var p = iso.split("-"); return new Date(+p[0], +p[1] - 1, +p[2]); }
   }
-  if (["quantidade", "unitario", "total_item", "total_nota"].indexOf(campo) >= 0) {
+  if (CE_NUMERICOS.indexOf(campo) >= 0) {
     var n = ceNumero(v);
     if (n !== null) return n;
   }
@@ -838,7 +902,7 @@ function ceIndiceDaPlanilha(registros) {
   registros.forEach(function (r) {
     ceChavesDocumento(r).forEach(function (k) { chaves[k] = 1; });
     var d = ceNormalizar(r.descricao);
-    var u = ceNumero(String(r.unitario === undefined ? "" : r.unitario).replace(/R\$\s*/i, ""));
+    var u = ceNumero(r.unitario);
     if (d && u !== null && u > 0) (precos[d] = precos[d] || []).push(u);
     // Nome do fornecedor como já está escrito na planilha, pelo CNPJ (válido). Vale o mais recente.
     var cnpj = ceDigitos(r.cnpj);
@@ -930,15 +994,102 @@ function ceAlertaPreco(precos, descricao, unitario) {
   return "Preço " + pct + "% acima do normal: " + ceMoeda(unitario) + " (costuma ser " + ceMoeda(mediana) + ").";
 }
 
+// ---------------------------------------------------------------- produtos: histórico de preço, reposição e validade
+
+/** Junta as compras do mesmo produto E da mesma unidade (caixa e unidade nunca se misturam). */
+function ceAgruparProdutos(registros) {
+  var grupos = {};
+  registros.forEach(function (r) {
+    var d = ceNormalizar(r.descricao), data = ceData(r.data);
+    if (!d || !data) return;
+    var k = d + "|" + ceNormalizar(r.unidade);
+    var g = (grupos[k] = grupos[k] || { busca: d, nome: "", unidade: "", compras: [] });
+    g.compras.push({ data: data, fornecedor: String(r.fornecedor || "").trim(), unitario: ceNumero(r.unitario), quantidade: ceNumero(r.quantidade), nome: String(r.descricao).trim(), unidade: String(r.unidade || "").trim() });
+  });
+  return Object.keys(grupos).map(function (k) {
+    var g = grupos[k];
+    g.compras.sort(function (a, b) { return a.data < b.data ? 1 : a.data > b.data ? -1 : 0; });
+    g.nome = g.compras[0].nome;
+    g.unidade = g.compras[0].unidade;
+    return g;
+  });
+}
+
+/** De quanto em quanto tempo o produto é comprado (mediana, em dias). Só com 3 datas ou mais. */
+function ceRitmo(compras) {
+  var datas = compras.map(function (c) { return c.data; }).filter(function (d, i, l) { return l.indexOf(d) === i; }).sort();
+  if (datas.length < 3) return null;
+  datas = datas.slice(-9);
+  var vaos = [];
+  for (var i = 1; i < datas.length; i++) vaos.push(ceDias(datas[i - 1], datas[i]));
+  vaos.sort(function (a, b) { return a - b; });
+  var m = Math.floor(vaos.length / 2);
+  return Math.round(vaos.length % 2 ? vaos[m] : (vaos[m - 1] + vaos[m]) / 2);
+}
+
+function ceFichaProduto(g, hoje) {
+  var anoAtras = String(+hoje.slice(0, 4) - 1) + hoje.slice(4);
+  var menor = null;
+  g.compras.forEach(function (c) {
+    if (c.unitario > 0 && c.data >= anoAtras && (!menor || c.unitario < menor.unitario)) menor = c;
+  });
+  var limpa = function (c) { return c && { data: c.data, fornecedor: c.fornecedor, unitario: c.unitario, quantidade: c.quantidade }; };
+  return {
+    nome: g.nome,
+    unidade: g.unidade,
+    vezes: g.compras.length,
+    ultima: limpa(g.compras[0]),
+    menor: limpa(menor),
+    compras: g.compras.slice(0, 6).map(limpa),
+    ritmo: ceRitmo(g.compras),
+    diasDesde: ceDias(g.compras[0].data, hoje),
+  };
+}
+
+/** Procura por palavras (em qualquer ordem, sem acento). */
+function ceConsultarProdutos(registros, busca, hoje) {
+  var palavras = ceNormalizar(busca).split(" ").filter(Boolean);
+  if (!palavras.length) return { total: 0, itens: [] };
+  var achados = ceAgruparProdutos(registros).filter(function (g) {
+    return palavras.every(function (p) { return g.busca.indexOf(p) >= 0; });
+  });
+  achados.sort(function (a, b) { return a.compras[0].data < b.compras[0].data ? 1 : -1; });
+  return { total: achados.length, itens: achados.slice(0, 20).map(function (g) { return ceFichaProduto(g, hoje); }) };
+}
+
+/** Produtos comprados com regularidade e cuja próxima compra já deveria estar perto. É só um lembrete. */
+function ceHoraDeRepor(registros, hoje) {
+  return ceAgruparProdutos(registros)
+    .map(function (g) { return ceFichaProduto(g, hoje); })
+    .filter(function (p) { return p.ritmo >= 5 && p.diasDesde >= p.ritmo * 0.9 && p.diasDesde <= p.ritmo * 3; })
+    .sort(function (a, b) { return b.diasDesde / b.ritmo - a.diasDesde / a.ritmo; })
+    .slice(0, 15);
+}
+
+/** Validades vencidas há até 30 dias ou que vencem nos próximos "dias". */
+function ceValidadesProximas(registros, hoje, dias) {
+  return registros
+    .map(function (r) {
+      var v = ceData(r.validade);
+      return v && { nome: String(r.descricao || "").trim(), lote: String(r.lote_produto || "").trim(), validade: v, quantidade: ceNumero(r.quantidade), faltam: ceDias(hoje, v) };
+    })
+    .filter(function (x) { return x && x.faltam >= -30 && x.faltam <= dias; })
+    .sort(function (a, b) { return a.faltam - b.faltam; })
+    .slice(0, 30);
+}
+
 /** Resumo do mês (AAAA-MM): total, por categoria, por fornecedor, e os últimos 6 meses. */
 function ceResumir(registros, mes, granularidade) {
   var campoValor = granularidade === "nota" ? "total_nota" : "total_item";
   var porMes = {}, cat = {}, forn = {}, notas = {};
-  var itens = 0;
+  var itens = 0, foraDoResumo = 0;
   registros.forEach(function (r) {
     var d = ceData(r.data);
-    var v = ceNumero(String(r[campoValor] === undefined || r[campoValor] === "" ? (r.total_item || r.total_nota || "") : r[campoValor]).replace(/R\$\s*/i, ""));
-    if (!d || v === null) return;
+    var v = ceNumero(r[campoValor] === undefined || r[campoValor] === "" ? (r.total_item || r.total_nota || "") : r[campoValor]);
+    if (!d || v === null) {
+      foraDoResumo++;
+      return;
+    }
     var m = d.slice(0, 7);
     porMes[m] = (porMes[m] || 0) + v;
     if (m !== mes) return;
@@ -965,6 +1116,7 @@ function ceResumir(registros, mes, granularidade) {
     total: ceArred(porMes[mes] || 0),
     anterior: meses[4].valor,
     linhas: itens,
+    semDataOuValor: foraDoResumo,
     notas: Object.keys(notas).length,
     porCategoria: lista(cat, 8),
     porFornecedor: lista(forn, 8),
@@ -983,5 +1135,7 @@ if (typeof module !== "undefined") {
     ceDadosDoCodigo: ceDadosDoCodigo, ceAplicarCodigo: ceAplicarCodigo, ceRegistrosDaGrade: ceRegistrosDaGrade,
     ceIndiceDaPlanilha: ceIndiceDaPlanilha, ceAlertaPreco: ceAlertaPreco, ceResumir: ceResumir,
     ceAplicarHistorico: ceAplicarHistorico, ceUrlSefazPermitida: ceUrlSefazPermitida, ceTextoDaSefaz: ceTextoDaSefaz, ceRedigir: ceRedigir,
+    ceTextoSeguro: ceTextoSeguro, ceConfereValor: ceConfereValor, ceConsultarProdutos: ceConsultarProdutos,
+    ceHoraDeRepor: ceHoraDeRepor, ceValidadesProximas: ceValidadesProximas,
   };
 }
