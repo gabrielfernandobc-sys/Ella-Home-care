@@ -271,6 +271,7 @@ function ceLerXml(texto) {
       unidade: ceTag(p, "uCom"),
       unitario: num(p, "vUnCom"),
       total: num(p, "vProd"),
+      desconto: num(p, "vDesc") || 0,
       categoria: ceCategoria(desc, ceTag(p, "NCM")),
       certo: true,
     };
@@ -442,6 +443,10 @@ function ceLerTexto(textoBruto) {
     itens.push({ descricao: desc, quantidade: qtd, unidade: un, unitario: unit, total: tot, categoria: ceCategoria(desc, null), certo: true });
   }
 
+  var desc = ceDescontoDoTexto(linhas, itens, total);
+  // Um item só: o desconto da nota é todo dele. Com vários, o app não divide por conta própria.
+  if (desc.valor && itens.length === 1) itens[0].desconto = desc.valor;
+
   return {
     origem: "texto",
     fornecedor: fornecedor,
@@ -451,10 +456,39 @@ function ceLerTexto(textoBruto) {
     chave: chave,
     total: total,
     acrescimos: 0,
-    desconto: 0,
+    desconto: desc.valor,
     itens: itens,
     incertos: incertos,
+    avisos: desc.aviso ? [{ campo: "desconto_nota", msg: desc.aviso }] : [],
   };
+}
+
+/**
+ * Desconto escrito na nota. Só vale se fechar a conta: itens (ou subtotal escrito) − desconto = total.
+ * Se há um desconto escrito que não fecha, vira aviso e o campo fica para a pessoa preencher.
+ */
+function ceDescontoDoTexto(linhas, itens, total) {
+  var valores = function (t) {
+    return (t.replace(/\d+(?:[.,]\d+)?\s*%/g, " ").match(CE_NUMERO_RE) || []).filter(function (x) { return x.indexOf(",") >= 0; })
+      .map(function (x) { return Math.abs(ceNumero(x)); }).filter(function (n) { return n > 0; });
+  };
+  var cheios = [], cands = [], naLinha = null;
+  if (itens.length) cheios.push(itens.reduce(function (a, i) { return a + i.total; }, 0));
+  linhas.forEach(function (l, i) {
+    if (/subtotal|sub-total|total\s+(?:dos|de)\s+(?:produtos|itens)/i.test(l)) cheios = cheios.concat(valores(l));
+    var m = /\bdescontos?\b(.*)$/i.exec(l);
+    if (!m || /sem\s+desconto/i.test(l)) return;
+    var aqui = valores(m[1]);
+    if (aqui.length && naLinha === null) naLinha = aqui[0];
+    cands = cands.concat(aqui.length ? aqui : valores(linhas[i + 1] || ""));
+  });
+  if (!cands.length) return { valor: 0, aviso: null };
+  if (total !== null) {
+    for (var c = 0; c < cands.length; c++) for (var s = 0; s < cheios.length; s++) {
+      if (Math.abs(cheios[s] - cands[c] - total) <= 0.02) return { valor: cands[c], aviso: null };
+    }
+  }
+  return { valor: 0, aviso: naLinha === null ? null : "A nota parece ter desconto de " + ceMoeda(naLinha) + ", mas a conta não fechou. Confira e preencha “Desconto da nota”." };
 }
 
 // ---------------------------------------------------------------- linhas, validação e cores
@@ -472,19 +506,73 @@ var CE_CAMPOS = [
   ["unitario", "Valor unitário"],
   ["total_item", "Valor total do item"],
   ["total_nota", "Total da nota"],
+  ["desconto", "Desconto do item"],
+  ["total_cheio", "Valor cheio do item (sem desconto)"],
   ["lote_produto", "Lote do produto (fabricante)"],
   ["validade", "Validade do produto"],
   ["arquivo", "Arquivo de origem"],
   ["comprovante", "Link do comprovante"],
   ["lote", "ID do lote (do app)"],
 ];
-var CE_NUMERICOS = ["quantidade", "unitario", "total_item", "total_nota"];
+var CE_NUMERICOS = ["quantidade", "unitario", "total_item", "total_nota", "desconto", "total_cheio"];
 var CE_DATAS = ["data", "validade"];
 
 var CE_OBRIGATORIOS = ["data", "fornecedor", "descricao", "total_item"];
 
-/** Uma linha por item (ou uma por nota). Campos que não foram lidos ficam null. */
+// ---------------------------------------------------------------- valor pago (com desconto) ou valor cheio
+
+/**
+ * Troca a linha entre "pago" (com desconto) e "cheio" (sem). O valor cheio do item é sempre o que foi lido;
+ * o pago é ele menos o desconto. desconto (opcional): novo desconto do item.
+ */
+function ceTrocarValor(v, de, para, desconto) {
+  var o = Object.assign({}, v), antes = v.desconto || 0;
+  if (desconto !== undefined) o.desconto = desconto;
+  var d = o.desconto || 0, temTotal = v.total_item !== null && v.total_item !== undefined;
+  var cheio = temTotal ? ceArred(v.total_item + (de === "pago" ? antes : 0), 6) : null;
+  var unit = de === "pago" && antes > 0 && v._unit_cheio !== undefined ? v._unit_cheio : v.unitario;
+  delete o._unit_cheio;
+  o.total_item = cheio;
+  o.unitario = unit;
+  if (para === "pago" && d > 0) {
+    o._unit_cheio = unit;
+    if (temTotal) {
+      o.total_item = ceArred(cheio - d, 6);
+      if (unit !== null && unit !== undefined && v.quantidade > 0) o.unitario = ceArred(o.total_item / v.quantidade, 6);
+    }
+  }
+  return o;
+}
+
+/** Valor cheio do item, para a coluna própria. Sem saber o desconto, fica vazio (nunca adivinha). */
+function ceTotalCheio(v, valor) {
+  if (v.total_item === null || v.total_item === undefined) return null;
+  if (valor === "cheio") return v.total_item;
+  return v.desconto === null || v.desconto === undefined ? null : ceArred(v.total_item + v.desconto, 6);
+}
+
+/** Chaves de duplicata da nota pelos dois totais: a mesma nota é reconhecida lançada com ou sem desconto. */
+function ceChavesDaNota(l, desconto, valor) {
+  var chaves = ceChavesDocumento(l), total = ceNumero(l.total_nota);
+  if (!(desconto > 0) || total === null) return chaves;
+  var outra = ceChavesDocumento(Object.assign({}, l, { total_nota: ceArred(total + (valor === "cheio" ? -desconto : desconto)) }));
+  return chaves.concat(outra.filter(function (k) { return chaves.indexOf(k) < 0; }));
+}
+
+/** Uma linha por item (ou uma por nota), já com o valor pedido. Campos que não foram lidos ficam null. */
 function ceLinhasDoDocumento(doc, opcoes) {
+  var linhas = ceLinhasLidas_(doc, opcoes);
+  // Por nota, o total lido já é o pago; por item, o valor lido é o cheio.
+  var de = opcoes.granularidade === "nota" ? "pago" : "cheio", para = opcoes.valor === "cheio" ? "cheio" : "pago";
+  return linhas.map(function (l) {
+    var o = l.desconto > 0 && de !== para ? ceTrocarValor(l, de, para) : l;
+    if (para === "cheio" && doc.desconto > 0 && o.total_nota !== null && o.total_nota !== undefined) o.total_nota = ceArred(o.total_nota + doc.desconto);
+    return o;
+  });
+}
+
+function ceLinhasLidas_(doc, opcoes) {
+  var semDesconto = doc.origem === "xml" ? 0 : null;
   var base = {
     data: doc.data,
     fornecedor: doc.fornecedor,
@@ -507,13 +595,14 @@ function ceLinhasDoDocumento(doc, opcoes) {
         unidade: null,
         unitario: null,
         total_item: doc.total,
+        desconto: doc.desconto || semDesconto,
         lote_produto: null,
         validade: null,
       }),
     ];
   }
   if (!doc.itens.length) {
-    return [Object.assign({}, base, { descricao: null, categoria: null, quantidade: null, unidade: null, unitario: null, total_item: null, lote_produto: null, validade: null })];
+    return [Object.assign({}, base, { descricao: null, categoria: null, quantidade: null, unidade: null, unitario: null, total_item: null, desconto: null, lote_produto: null, validade: null })];
   }
   return doc.itens.map(function (i) {
     return Object.assign({}, base, {
@@ -523,6 +612,7 @@ function ceLinhasDoDocumento(doc, opcoes) {
       unidade: i.unidade,
       unitario: i.unitario,
       total_item: i.total,
+      desconto: i.desconto || semDesconto,
       lote_produto: i.lote_produto || null,
       validade: i.validade || null,
     });
@@ -543,6 +633,11 @@ function ceValidar(linhas, doc, opcoes) {
   var p0 = linhas[0] || {};
   if (p0.cnpj && !ceCnpjValido(p0.cnpj)) probs.push({ nivel: "erro", campo: "cnpj", msg: "CNPJ inválido (dígito verificador não confere)." });
   if (p0.data && hoje && p0.data > hoje) probs.push({ nivel: "erro", campo: "data", msg: "Data no futuro (" + ceDataBR(p0.data) + ")." });
+  // Desconto da nota que não está em nenhum item. Com o valor cheio, ele não entra na conta.
+  var resto = doc.valor === "cheio" ? 0 : Math.max(0, ceArred((doc.desconto || 0) - linhas.reduce(function (a, l) { return a + (l.desconto || 0); }, 0)));
+  if (opcoes.granularidade !== "nota" && !doc.parcial && resto > 0.009) {
+    probs.push({ nivel: "aviso", campo: "desconto_nota", msg: "O desconto de " + ceMoeda(resto) + " não veio separado por item: os itens estão com o valor cheio. Escolha “Valor cheio” ou preencha o desconto em cada item." });
+  }
   if (opcoes.granularidade !== "nota" && !doc.parcial && p0.total_nota !== null && p0.total_nota !== undefined && linhas.length) {
     var valores = linhas.map(function (l) {
       return l.total_item;
@@ -552,7 +647,7 @@ function ceValidar(linhas, doc, opcoes) {
     })) {
       var soma = valores.reduce(function (a, b) {
         return a + b;
-      }, 0) + (doc.acrescimos || 0) - (doc.desconto || 0);
+      }, 0) + (doc.acrescimos || 0) - resto;
       if (Math.abs(soma - p0.total_nota) > Math.max(0.05, linhas.length * 0.01)) {
         probs.push({ nivel: "aviso", campo: "total_nota", msg: "A soma dos itens (" + ceMoeda(soma) + ") é diferente do total da nota (" + ceMoeda(p0.total_nota) + ")." });
       }
@@ -672,8 +767,10 @@ var CE_SINONIMOS = {
   quantidade: ["qtd", "qtde", "quant", "quantidade", "qt"],
   unidade: ["un", "und", "unid", "unidade", "unidade de medida", "embalagem"],
   unitario: ["valor unitario", "vl unit", "vlr unit", "vl unitario", "preco unitario", "unitario", "preco", "valor unit"],
-  total_item: ["valor total", "vl total", "vlr total", "total", "valor", "total item", "valor do item", "subtotal"],
+  total_item: ["valor total", "vl total", "vlr total", "total", "valor", "total item", "valor do item", "subtotal", "valor pago", "total pago", "valor com desconto", "total com desconto", "valor liquido", "total liquido"],
   total_nota: ["total da nota", "total nf", "total nota", "valor da nota", "valor nota", "valor nf"],
+  desconto: ["desconto", "descontos", "vl desconto", "vlr desconto", "valor desconto", "valor do desconto", "desconto do item"],
+  total_cheio: ["valor cheio", "total cheio", "preco cheio", "valor bruto", "total bruto", "valor sem desconto", "total sem desconto"],
   arquivo: ["arquivo", "arquivo de origem", "origem", "documento de origem"],
   lote_produto: ["lote do produto", "lote produto", "lote fabricante", "lote do fabricante", "n lote", "numero do lote"],
   validade: ["validade", "data de validade", "data validade", "dt validade", "val"],
@@ -1078,6 +1175,119 @@ function ceValidadesProximas(registros, hoje, dias) {
     .slice(0, 30);
 }
 
+// ---------------------------------------------------------------- valores padrão: economia e lucro
+
+function ceChaveProduto(descricao, unidade, semUnidade) {
+  return ceNormalizar(descricao) + "|" + (semUnidade ? "" : ceNormalizar(unidade));
+}
+
+/**
+ * Tabela "Valores padrão" → índice por produto e unidade. O mesmo produto duas vezes com valores diferentes
+ * não entra na conta (o app não escolhe por você) e volta em "repetidos".
+ */
+function ceIndicePadroes(lista, semUnidade) {
+  var idx = {}, repetidos = {};
+  lista.forEach(function (p) {
+    if (!ceNormalizar(p.produto)) return;
+    var k = ceChaveProduto(p.produto, p.unidade, semUnidade), a = idx[k];
+    if (a && (a.padrao !== p.padrao || a.venda !== p.venda)) repetidos[k] = p.produto;
+    else idx[k] = { padrao: p.padrao, venda: p.venda };
+  });
+  Object.keys(repetidos).forEach(function (k) { delete idx[k]; });
+  return { idx: idx, repetidos: Object.keys(repetidos).map(function (k) { return repetidos[k]; }) };
+}
+
+/** Economia = quanto custaria pelo valor padrão − o que foi pago. Lucro = venda − o que foi pago. */
+function ceComparar(p, quantidade, pago) {
+  if (!p || !(quantidade > 0) || pago === null || pago === undefined) return null;
+  return {
+    economia: p.padrao > 0 ? ceArred(p.padrao * quantidade - pago) : null,
+    lucro: p.venda > 0 ? ceArred(p.venda * quantidade - pago) : null,
+  };
+}
+
+/** Identifica uma linha lançada pelo valor cheio, para o desconto dela não se perder na conta da economia. */
+function ceChaveLinha(r) {
+  var n = function (x) { var v = ceNumero(x); return v === null ? "" : String(ceArred(v, 4)); };
+  return [ceData(r.data) || "", ceNormalizar(r.descricao), ceNormalizar(r.unidade), n(r.quantidade), n(r.total_item)].join("|");
+}
+
+/** Quanto foi pago de verdade na linha: cheio − desconto, quando dá para saber; senão, o valor da planilha. */
+function cePagoNaLinha(r, descontos) {
+  var cheio = ceNumero(r.total_cheio), desc = ceNumero(r.desconto), total = ceNumero(r.total_item);
+  if (cheio !== null && desc !== null) return cheio - desc;
+  if (total === null) {
+    var q = ceNumero(r.quantidade), u = ceNumero(r.unitario);
+    return q !== null && u !== null ? q * u : null;
+  }
+  var fila = (descontos || {})[ceChaveLinha(r)];
+  return fila && fila.length ? total - fila.shift() : total;
+}
+
+/**
+ * Junta as compras com a tabela de valores padrão.
+ * Previsão: média mensal comprada nos últimos 90 dias × diferença entre o valor da tabela e o último preço pago.
+ * Só entra na previsão produto com pelo menos 90 dias de histórico.
+ */
+function ceEconomia(registros, padroes, op) {
+  var hoje = op.hoje, prods = {}, itens = 0, semTabela = 0, semDados = 0, total = 0, coberto = 0;
+  var descontos = JSON.parse(JSON.stringify(op.descontos || {}));
+  registros.forEach(function (r) {
+    var data = ceData(r.data), desc = ceNormalizar(r.descricao);
+    if (!data || !desc) return;
+    var k = ceChaveProduto(r.descricao, r.unidade, op.semUnidade), p = padroes[k];
+    var q = ceNumero(r.quantidade), pago = cePagoNaLinha(r, descontos), noMes = data.slice(0, 7) === op.mes;
+    if (noMes) { itens++; total += pago || 0; }
+    if (!p || !(p.padrao > 0 || p.venda > 0)) { if (noMes) semTabela++; return; }
+    if (!(q > 0) || pago === null) { if (noMes) semDados++; return; }
+    var g = (prods[k] = prods[k] || { nome: "", unidade: "", quantidade: 0, pago: 0, p: p, primeira: data, ultima: "", preco: null, q90: 0 });
+    if (data < g.primeira) g.primeira = data;
+    if (data >= g.ultima && data <= hoje) { g.ultima = data; g.preco = pago / q; }
+    if (!g.nome || data >= g.ultima) { g.nome = String(r.descricao).trim(); g.unidade = String(r.unidade || "").trim(); }
+    var dias = ceDias(data, hoje);
+    if (dias >= 0 && dias < 90) g.q90 += q;
+    if (noMes) { g.quantidade += q; g.pago += pago; coberto += pago; }
+  });
+  var soma = function (lista, campo) {
+    var com = lista.filter(function (x) { return x[campo] !== null; });
+    return com.length ? ceArred(com.reduce(function (a, x) { return a + x[campo]; }, 0)) : null;
+  };
+  var todos = Object.keys(prods).map(function (k) { return prods[k]; });
+  var doMes = todos.filter(function (g) { return g.quantidade > 0; }).map(function (g) {
+    var c = ceComparar(g.p, g.quantidade, g.pago);
+    return { nome: g.nome, unidade: g.unidade, quantidade: ceArred(g.quantidade, 4), pago: ceArred(g.pago), economia: c.economia, lucro: c.lucro };
+  });
+  doMes.sort(function (a, b) { return b.pago - a.pago; });
+  var ativos = todos.filter(function (g) { return g.q90 > 0 && g.preco !== null; });
+  var previstos = ativos.filter(function (g) { return ceDias(g.primeira, hoje) >= 90; }).map(function (g) {
+    return ceComparar(g.p, g.q90 / 3, (g.q90 / 3) * g.preco);
+  });
+  return {
+    mes: op.mes, itens: itens, semTabela: semTabela, semDados: semDados, total: ceArred(total), coberto: ceArred(coberto),
+    economia: soma(doMes, "economia"), lucro: soma(doMes, "lucro"), produtos: doMes.slice(0, 30), maisProdutos: Math.max(0, doMes.length - 30),
+    previsao: { produtos: previstos.length, semHistorico: ativos.length - previstos.length, economia: soma(previstos, "economia"), lucro: soma(previstos, "lucro") },
+  };
+}
+
+/** Produtos comprados (e os que só estão na tabela), com o valor padrão de cada um. */
+function ceListaPadroes(registros, lista, semUnidade) {
+  var tab = ceIndicePadroes(lista, semUnidade), vistos = {};
+  var out = ceAgruparProdutos(registros).map(function (g) {
+    var k = ceChaveProduto(g.nome, g.unidade, semUnidade), p = tab.idx[k] || {}, ult = g.compras.filter(function (c) { return c.unitario > 0; })[0];
+    vistos[k] = 1;
+    return { produto: g.nome, unidade: g.unidade, padrao: p.padrao || null, venda: p.venda || null, ultimo: ult ? ult.unitario : null, data: g.compras[0].data };
+  });
+  out.sort(function (a, b) { return a.data < b.data ? 1 : a.data > b.data ? -1 : 0; });
+  var soTabela = [];
+  lista.forEach(function (p) {
+    var k = ceChaveProduto(p.produto, p.unidade, semUnidade);
+    if (vistos[k] || !tab.idx[k]) return;
+    vistos[k] = 1;
+    soTabela.push({ produto: p.produto, unidade: p.unidade, padrao: p.padrao, venda: p.venda, ultimo: null, data: null });
+  });
+  return { itens: out.concat(soTabela), semCompra: soTabela.length, repetidos: tab.repetidos };
+}
+
 /** Resumo do mês (AAAA-MM): total, por categoria, por fornecedor, e os últimos 6 meses. */
 function ceResumir(registros, mes, granularidade) {
   var campoValor = granularidade === "nota" ? "total_nota" : "total_item";
@@ -1137,5 +1347,7 @@ if (typeof module !== "undefined") {
     ceAplicarHistorico: ceAplicarHistorico, ceUrlSefazPermitida: ceUrlSefazPermitida, ceTextoDaSefaz: ceTextoDaSefaz, ceRedigir: ceRedigir,
     ceTextoSeguro: ceTextoSeguro, ceConfereValor: ceConfereValor, ceConsultarProdutos: ceConsultarProdutos,
     ceHoraDeRepor: ceHoraDeRepor, ceValidadesProximas: ceValidadesProximas,
+    ceTrocarValor: ceTrocarValor, ceTotalCheio: ceTotalCheio, ceChavesDaNota: ceChavesDaNota, ceIndicePadroes: ceIndicePadroes,
+    ceComparar: ceComparar, ceEconomia: ceEconomia, ceListaPadroes: ceListaPadroes, ceChaveLinha: ceChaveLinha, ceChaveProduto: ceChaveProduto,
   };
 }
