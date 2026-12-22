@@ -90,6 +90,8 @@ Esqueceu o link? Na planilha, menu **Compras Express → Link para abrir no celu
    - 🔴 **vermelho**: tem erro ou a nota já está na planilha. Só entra com **Lançar mesmo assim**.
    Os botões 🟡 / 🔴 / 🟢 mostram só os itens daquela cor. O número amarelo ao lado do nome do app é quantos itens
    esperam conferência.
+   - **Nota com desconto:** o app mostra os dois totais e você escolhe **Valor pago** (com o desconto) ou **Valor cheio**
+     (sem o desconto). Se o desconto não foi lido, abra **Dados da nota** e preencha **Desconto da nota**.
 4. Marque as caixinhas, ou toque em **✓ Conferi esta nota toda**, e depois em **Lançar na planilha**.
 
 **Menos amarelo com o tempo:** quando o CNPJ da nota já aparece na sua planilha, o fornecedor fica com o mesmo nome que
@@ -103,6 +105,18 @@ também quando você corrige o CNPJ ou o número à mão.
 - **📦 Produtos:** procure um produto e veja quanto pagou da última vez, o menor preço em 12 meses e de quem comprou.
   Também mostra o que **talvez esteja na hora de comprar** (pelo ritmo das compras, com botão para copiar a lista) e as
   **validades próximas**. Só lê a planilha, e não sabe quanto ainda há no estoque.
+- **📦 Produtos → Valores padrão:** diga quanto cada produto costuma custar (**Valor padrão**) e, se você revende ou cobra
+  por ele, o **Preço de venda**. Para começar rápido, preencha tudo com o último preço pago e ajuste depois. A tabela fica
+  na aba **"Valores padrão"** da sua planilha, e você também pode editar ou colar valores lá.
+- **📊 Resumo → Economia e lucro:** junta as compras do mês com essa tabela.
+  - **Economia** = valor padrão × quantidade − o que você pagou. **Lucro** = preço de venda × quantidade − o que você pagou.
+  - A conta usa sempre o que foi pago, mesmo se a nota foi lançada pelo valor cheio.
+  - O nome e a unidade precisam ser iguais aos da planilha. O app diz quantos itens ficaram fora da conta.
+  - A **previsão dos próximos 30 dias** é uma estimativa: usa o ritmo dos últimos 90 dias e o último preço pago. O lucro não
+    desconta impostos, frete nem outras despesas.
+- **Descontos na planilha (opcional):** se ela tiver as colunas **Desconto** e **Valor cheio**, o app preenche as duas
+  (escolha em **Ajustes → Mudar colunas ou aba**). Para começar sempre pelo valor cheio, ligue em
+  **Ajustes → Notas com desconto**.
 - **Lote e validade:** se a planilha tiver as colunas **Lote** e **Validade**, o app preenche com o que vem no XML da nota
   (escolha em **Ajustes → Mudar colunas ou aba**). Produto vencido ou com menos de 30 dias fica amarelo. Em foto e PDF,
   esses campos ficam vazios para você preencher.
@@ -163,6 +177,8 @@ Comece sempre por **⚙️ Ajustes → Testar tudo**: ele aponta o que falta.
 - **O código de barras não foi lido** → aproxime a câmera, ou tire uma foto só do código. Se mesmo assim não ler, o app
   usa o texto normalmente.
 - **Pede para fazer login no celular** → abra o link com a **mesma conta Google** dona da planilha.
+- **"O desconto não veio separado por item"** → a nota só mostra o desconto no total, e o app não divide por conta própria.
+  Escolha **Valor cheio** ou preencha o desconto em cada item.
 - **"Não deu para lançar. A planilha ficou como estava"** → o Google recusou algum valor. O motivo mais comum é uma coluna
   com **lista de opções** (ex.: Categoria) que não tem aquele valor. Corrija o campo na revisão e tente de novo.
 - **"Lançar" demora** → o Google leva alguns segundos. Não feche a tela até aparecer a mensagem verde.

@@ -108,6 +108,12 @@
       .filtros { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
       .filtros button { border: 1px solid var(--borda); background: #fff; color: var(--texto); border-radius: 999px; padding: 8px 12px; font-size: .95rem; }
       .filtros button[aria-pressed="true"] { background: var(--azul); border-color: var(--azul); color: #fff; }
+      .escolha { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0 4px; }
+      .escolha button { border: 2px solid var(--borda); background: #fff; color: var(--texto); border-radius: 12px; padding: 10px 8px; font-size: .95rem; line-height: 1.3; }
+      .escolha button b { display: block; font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+      .escolha button[aria-pressed="true"] { border-color: var(--azul); background: var(--azul-f); }
+      .bom, .item-abrir span.bom { color: var(--verde); font-weight: 600; }
+      .ruim, .item-abrir span.ruim { color: var(--vermelho); font-weight: 600; }
       .teste li { list-style: none; padding: 6px 0; border-bottom: 1px solid #e2e8f0; }
       .teste { padding: 0; margin: 8px 0; }
       #leitor { position: fixed; inset: 0; background: #000; z-index: 20; display: flex; flex-direction: column; }
@@ -199,8 +205,14 @@
           </form>
           <div id="pr-achados"></div>
         </div>
+        <div class="cartao" id="vp-cartao">
+          <h2>Valores padrão</h2>
+          <p class="suave">Diga quanto cada produto costuma custar e, se você revende ou cobra por ele, o preço de venda. O app compara com o que você pagou e mostra a economia e o lucro no <b>Resumo</b>.</p>
+          <button class="botao sec" id="vp-abrir" onclick="abrirPadroes()">Definir valores padrão</button>
+          <div id="vp-lista"></div>
+        </div>
         <div id="pr-lembretes"></div>
-        <p class="suave">Lido direto da sua planilha. Nada é alterado.</p>
+        <p class="suave">Suas compras são só lidas. Os valores padrão ficam na aba “Valores padrão” da planilha.</p>
       </section>
 
       <section id="tela-resumo" class="oculto">
@@ -209,6 +221,10 @@
           <input type="month" id="rs-mes" onchange="carregarResumo()" />
           <div id="rs-conteudo"><p class="suave">Carregando…</p></div>
           <p class="suave">Lido direto da sua planilha. Nada é alterado.</p>
+        </div>
+        <div class="cartao">
+          <h2>Economia e lucro</h2>
+          <div id="rs-economia"></div>
         </div>
       </section>
 
@@ -233,6 +249,9 @@
           <p class="suave" id="au-pasta-link"></p>
           <label class="marcar"><input type="checkbox" id="au-email" /> Me avisar por e-mail quando houver notas novas para conferir</label>
           <p class="suave">O e-mail vai só para você e só diz quantas linhas há. Nunca leva o conteúdo das notas.</p>
+          <h3>Notas com desconto</h3>
+          <label class="marcar"><input type="checkbox" id="au-cheio" /> Começar pelo valor cheio, sem o desconto</label>
+          <p class="suave">Desligado, a nota começa pelo valor pago. Em cada nota com desconto você pode trocar antes de lançar.</p>
           <h3>Comprovantes</h3>
           <label class="marcar"><input type="checkbox" id="au-comprovantes" /> Guardar uma cópia de cada nota no meu Google Drive</label>
           <p class="suave">Fica numa pasta só sua, separada por mês. Se a planilha tiver uma coluna para o link do comprovante, o app preenche.
@@ -278,10 +297,10 @@
       var estado = null, pendentes = [], cabecalho = null, bandeja = [];
       var filtro = "todos", codigoPendente = null, ultimoTeste = null, errosRecentes = [];
       var ROTULOS = {};
-      var CAMPOS_NOTA = ["data", "fornecedor", "cnpj", "numero", "total_nota"];
-      var CAMPOS_ITEM = ["descricao", "quantidade", "unidade", "unitario", "total_item", "categoria", "lote_produto", "validade"];
+      var CAMPOS_NOTA = ["data", "fornecedor", "cnpj", "numero", "total_nota", "desconto_nota"];
+      var CAMPOS_ITEM = ["descricao", "quantidade", "unidade", "unitario", "total_item", "desconto", "categoria", "lote_produto", "validade"];
       var DATAS = ["data", "validade"];
-      var NUMERICOS = ["quantidade", "unitario", "total_item", "total_nota"];
+      var NUMERICOS = ["quantidade", "unitario", "total_item", "total_nota", "desconto", "desconto_nota"];
       var TELAS = ["carregando", "tela-planilha", "tela-config", "tela-principal", "tela-produtos", "tela-resumo", "tela-historico", "tela-ajustes"];
 
       function $(id) { return document.getElementById(id); }
@@ -359,6 +378,7 @@
       function aplicarEstado(e) {
         estado = e;
         (e.campos || []).forEach(function (c) { ROTULOS[c[0]] = c[1]; });
+        ROTULOS.desconto_nota = "Desconto da nota";
         desenharDiagnostico();
       }
       // Assistente: explica o que falta, em vez de dar erro.
@@ -775,7 +795,15 @@
         return naOrdem(function () { return chamar.apply(null, args); });
       }
 
-      function visivel(campo) { return estado.config.mapeamento.indexOf(campo) >= 0; }
+      function visivel(campo) {
+        // O desconto da nota sempre pode ser informado, mesmo sem coluna na planilha: ele muda o valor lançado.
+        return campo === "desconto_nota" || estado.config.mapeamento.indexOf(campo) >= 0;
+      }
+      function temDesconto(l) { return l.valores.desconto_nota > 0 || l.valores.desconto > 0; }
+      function campoDoItem(l, campo) {
+        if (campo !== "desconto") return visivel(campo);
+        return estado.config.granularidade !== "nota" && (visivel(campo) || temDesconto(l));
+      }
       function mostrarValor(campo, v) {
         return DATAS.indexOf(campo) >= 0 ? dataBR(v) : NUMERICOS.indexOf(campo) >= 0 ? numeroBR(v, campo) : v == null ? "" : String(v);
       }
@@ -820,20 +848,46 @@
         if (v.unitario != null) t.push((t.length ? "× " : "") + "R$ " + numeroBR(v.unitario, "unitario"));
         var s = t.join(" ");
         if (v.total_item != null) s += (s ? " = " : "") + moeda(v.total_item);
+        if (v.desconto > 0) s += "\n" + (l.valor === "cheio" ? "Valor cheio. Desconto de " : "Já com desconto de ") + moeda(v.desconto);
         if (v.lote_produto || v.validade) s += "\n" + (v.lote_produto ? "Lote " + v.lote_produto : "") + (v.validade ? (v.lote_produto ? " · " : "") + "Val. " + dataBR(v.validade) : "");
         return s || "sem valores";
+      }
+      // Comparação com a tabela "Valores padrão": sempre pelo que foi pago, mesmo lançando o valor cheio.
+      function previsto(p) {
+        if (!p) return "";
+        var t = [];
+        if (p.economia != null) t.push(diferenca(p.economia, "Economia de ", "Acima do padrão: ", "Igual ao valor padrão"));
+        if (p.lucro != null) t.push(diferenca(p.lucro, "Lucro previsto: ", "Prejuízo previsto: ", "Sem lucro"));
+        return t.length ? "<span style='display:block'>" + t.join(" · ") + "</span>" : "";
+      }
+      function diferenca(n, mais, menos, zero) {
+        return Math.abs(n) < 0.005 ? zero : "<span class='" + (n > 0 ? "bom" : "ruim") + "'>" + (n > 0 ? mais : menos) + moeda(Math.abs(n)) + "</span>";
+      }
+      function escolhaDoValor(ls) {
+        var l0 = ls[0], v = l0.valores, d = v.desconto_nota || 0;
+        if (!ls.some(temDesconto)) return "";
+        var t = v.total_nota, cheio = l0.valor === "cheio";
+        var bt = function (modo, nome, total) {
+          return "<button aria-pressed='" + (l0.valor === modo) + "' onclick=\"escolherValor('" + l0.arquivoId + "','" + modo + "')\">" + nome + (total == null ? "" : "<b>" + moeda(total) + "</b>") + "</button>";
+        };
+        return "<p style='margin-top:10px'>Esta nota tem desconto de <b>" + moeda(d) + "</b>. Lançar:</p><div class='escolha' role='group' aria-label='Valor a lançar'>" +
+          bt("pago", "Valor pago", t == null ? null : cheio ? t - d : t) + bt("cheio", "Valor cheio", t == null ? null : cheio ? t : t + d) + "</div>";
+      }
+      function escolherValor(id, modo) {
+        if (pendentes.some(function (l) { return l.arquivoId === id && l.valor === modo; }) && !salvando) return;
+        mudar("ceEscolherValor", id, modo);
       }
       function desenharItem(l) {
         var probs = doItem(l), ab = l.id in aberto ? aberto[l.id] : probs.some(serio);
         var nome = l.valores.descricao || "(sem descrição)";
         var html = "<div class='item " + l.cor + "'><div class='item-linha'>" +
-          "<button class='item-abrir' aria-expanded='" + ab + "' onclick=\"abrir('" + l.id + "'," + !ab + ")\"><b>" + (ab ? "▾ " : "▸ ") + esc(nome) + "</b><span style='white-space:pre-line'>" + esc(resumoItem(l)) + "</span></button>";
+          "<button class='item-abrir' aria-expanded='" + ab + "' onclick=\"abrir('" + l.id + "'," + !ab + ")\"><b>" + (ab ? "▾ " : "▸ ") + esc(nome) + "</b><span style='white-space:pre-line'>" + esc(resumoItem(l)) + "</span>" + previsto(l.previsto) + "</button>";
         html += l.cor === "vermelho" && !l.aprovada
           ? "<span class='selo vermelho'>Erro</span>"
           : "<input type='checkbox' aria-label='Conferi: " + esc(nome) + "' " + (l.aprovada ? "checked" : "") + " onchange=\"aprovar('" + l.id + "',this.checked)\" />";
         html += "</div>";
         if (ab) {
-          html += "<div class='item-corpo'>" + listaProblemas(probs) + "<div class='grade'>" + CAMPOS_ITEM.filter(visivel).map(function (c) { return campoInput(l, c); }).join("") + "</div>";
+          html += "<div class='item-corpo'>" + listaProblemas(probs) + "<div class='grade'>" + CAMPOS_ITEM.filter(function (c) { return campoDoItem(l, c); }).map(function (c) { return campoInput(l, c); }).join("") + "</div>";
           if (l.cor === "vermelho" && !l.aprovada) html += "<button class='pequeno' onclick=\"forcar('" + l.id + "')\">Lançar mesmo assim</button>";
           if (l.irmas > 1) html += "<button class='pequeno' onclick=\"removerItem('" + l.id + "')\">Tirar este item</button>";
           html += "</div>";
@@ -868,6 +922,7 @@
         var html = "<div class='cartao'><div class='nota-topo'><h2>" + esc(v.fornecedor || "Fornecedor não lido") + "</h2><span class='valor'>" + (v.total_nota != null ? moeda(v.total_nota) : "") + "</span></div>" +
           "<p class='suave' style='overflow-wrap:anywhere'>" + esc([linha2, l0.arquivo].filter(Boolean).join(" · ")) + "</p>";
         if (l0.duplicata) html += "<div class='msg erro'>⚠️ " + esc(l0.duplicata) + "</div>";
+        html += escolhaDoValor(ls);
         if (fotosAqui[id]) html += "<button class='pequeno' onclick=\"" + (fotoAberta === id ? "fecharFoto()" : "verFoto('" + id + "')") + "\">" + (fotoAberta === id ? "Fechar a foto" : "👁 Conferir com a foto") + "</button>";
         (l0.links || []).forEach(function (u, i) {
           if (/^https:\/\/(drive|mail)\.google\.com\//.test(u)) html += "<a class='pequeno' target='_blank' rel='noopener' href='" + esc(u) + "'>" + (/mail\./.test(u) ? "✉️ Abrir o e-mail" : "📎 Abrir o original") + (l0.links.length > 1 ? " " + (i + 1) : "") + "</a>";
@@ -1045,6 +1100,77 @@
         }).catch(function (e) { $("pr-achados").innerHTML = ""; erro(e); });
       }
 
+      // ------------------------------------------------ valores padrão
+      var padroes = [], filaPadrao = Promise.resolve();
+      function abrirPadroes() {
+        $("vp-abrir").disabled = true;
+        $("vp-lista").innerHTML = "<p class='suave'>Carregando…</p>";
+        return chamar("ceValoresPadrao").then(function (r) {
+          padroes = r.itens;
+          $("vp-abrir").classList.add("oculto");
+          var faltam = padroes.filter(function (p) { return !p.padrao && p.ultimo; }).length;
+          $("vp-lista").innerHTML =
+            (r.repetidos.length ? "<div class='msg atencao'>Na aba “Valores padrão” há produto repetido com valores diferentes: " + r.repetidos.map(esc).join(", ") + ". Deixe só uma linha de cada; até lá, eles ficam fora da conta.</div>" : "") +
+            (faltam ? "<button class='botao sec' onclick='completarPadroes()'>Preencher os que faltam com o último preço pago</button>" : "") +
+            "<label class='campo' for='vp-filtro'>Procurar produto</label><input id='vp-filtro' type='search' autocomplete='off' oninput='desenharPadroes()' />" +
+            "<label class='marcar'><input type='checkbox' id='vp-faltam' onchange='desenharPadroes()' /> Só os que estão sem valor</label>" +
+            "<div id='vp-itens'></div>" +
+            "<details><summary>Produto que ainda não comprei</summary><label class='campo' for='vp-novo'>Nome, igual ao que vem na nota</label><input id='vp-novo' autocomplete='off' />" +
+            "<label class='campo' for='vp-novo-un'>Unidade (ex.: CX, UN)</label><input id='vp-novo-un' autocomplete='off' /><button class='botao sec' onclick='novoPadrao()'>Acrescentar à lista</button></details>";
+          desenharPadroes();
+        }).catch(function (e) { $("vp-lista").innerHTML = ""; $("vp-abrir").classList.remove("oculto"); erro(e); }).then(function () { $("vp-abrir").disabled = false; });
+      }
+      function semAcento(t) { return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(); }
+      function desenharPadroes() {
+        var palavras = semAcento($("vp-filtro").value).split(/\s+/).filter(Boolean), soFaltam = $("vp-faltam").checked;
+        var achados = padroes.map(function (p, i) { return i; }).filter(function (i) {
+          var p = padroes[i], n = semAcento(p.produto);
+          return (!soFaltam || (!p.padrao && !p.venda)) && palavras.every(function (w) { return n.indexOf(w) >= 0; });
+        });
+        var campo = function (i, c, nome) {
+          return "<div><label class='campo' for='vp-" + c + i + "'>" + nome + "</label><input id='vp-" + c + i + "' inputmode='decimal' autocomplete='off' placeholder='0,00' value='" + numeroBR(padroes[i][c], "unitario") + "' onblur='salvarPadrao(" + i + ")' onkeydown=\"if(event.key==='Enter')this.blur()\" /></div>";
+        };
+        $("vp-itens").innerHTML = achados.slice(0, 40).map(function (i) {
+          var p = padroes[i];
+          return "<div class='ficha'><b>" + esc(p.produto) + (p.unidade ? " (" + esc(p.unidade) + ")" : "") + "</b> <span id='vp-ok" + i + "' class='bom' role='status'></span><br><span class='suave'>" +
+            (p.ultimo ? "Último preço pago: R$ " + numeroBR(p.ultimo, "unitario") : "Sem compra com preço na planilha") + "</span><div class='grade'>" + campo(i, "padrao", "Valor padrão") + campo(i, "venda", "Preço de venda") + "</div></div>";
+        }).join("") + (achados.length > 40 ? "<p class='suave'>Mostrando 40 de " + achados.length + ". Use a busca para achar os outros.</p>" : achados.length ? "" : "<p class='suave'>Nenhum produto aqui.</p>");
+      }
+      // Salva ao sair do campo, um por vez e na ordem.
+      function salvarPadrao(i) {
+        var a = $("vp-padrao" + i), b = $("vp-venda" + i), p = padroes[i];
+        if (!a || (a.value === a.defaultValue && b.value === b.defaultValue)) return;
+        var enviado = { produto: p.produto, unidade: p.unidade, padrao: a.value, venda: b.value }, antes = [a.defaultValue, b.defaultValue];
+        a.defaultValue = a.value; b.defaultValue = b.value;
+        var marca = function (t) { if ($("vp-ok" + i)) $("vp-ok" + i).textContent = t; };
+        marca("salvando…");
+        filaPadrao = filaPadrao.then(function () { return chamar("ceSalvarPadrao", enviado); }).then(function (r) {
+          p.padrao = r.padrao; p.venda = r.venda;
+          marca("✓ salvo");
+        }).catch(function (e) {
+          // Continua marcado como não salvo: sair do campo de novo tenta outra vez.
+          a.defaultValue = antes[0]; b.defaultValue = antes[1];
+          marca("");
+          erro(semInternet(e) ? new Error("Sem internet: o valor de “" + p.produto + "” não foi salvo.") : e);
+        });
+      }
+      function novoPadrao() {
+        var n = $("vp-novo").value.trim();
+        if (!n) return aviso("Escreva o nome do produto.", "atencao");
+        padroes.unshift({ produto: n, unidade: $("vp-novo-un").value.trim(), padrao: null, venda: null, ultimo: null });
+        $("vp-novo").value = $("vp-novo-un").value = $("vp-filtro").value = "";
+        $("vp-faltam").checked = false;
+        desenharPadroes();
+        $("vp-padrao0").focus();
+      }
+      function completarPadroes() {
+        if (!confirm("Usar o último preço pago como valor padrão dos produtos que ainda não estão na tabela? Você pode mudar cada um depois.")) return;
+        filaPadrao = filaPadrao.then(function () { return chamar("ceCompletarPadroes"); }).then(function (n) {
+          aviso(n ? n + (n > 1 ? " produtos entraram" : " produto entrou") + " na tabela." : "Nenhum produto novo para preencher.");
+          return abrirPadroes();
+        }).catch(erro);
+      }
+
       // ------------------------------------------------ resumo do mês
       function mostrarResumo() {
         telas("tela-resumo");
@@ -1067,7 +1193,46 @@
         return "<details><summary>Ver em tabela</summary><table><tr><th>" + titulo + "</th><th class='num'>Valor</th></tr>" +
           lista.map(function (x) { return "<tr><td>" + esc(x.nome) + "</td><td class='num'>" + moeda(x.valor) + "</td></tr>"; }).join("") + "</table></details>";
       }
+      function irParaPadroes() { mostrarProdutos(); if (!padroes.length) abrirPadroes(); $("vp-cartao").scrollIntoView(); }
+      function carregarEconomia() {
+        var caixa = $("rs-economia"), mes = $("rs-mes").value;
+        caixa.innerHTML = "<p class='suave'>Carregando…</p>";
+        chamar("ceEconomiaDoMes", mes).then(function (r) {
+          if (mes !== $("rs-mes").value) return;
+          var ir = "<button class='botao sec' onclick='irParaPadroes()'>Definir valores padrão</button>";
+          if (!r.porItem) return (caixa.innerHTML = "<p class='suave'>Esta parte precisa de uma planilha com uma linha por item e a coluna de quantidade.</p>");
+          if (r.vazia) return (caixa.innerHTML = "<p>Defina quanto cada produto costuma custar, e o app mostra quanto você economizou ou pagou a mais. Com o preço de venda, mostra também o lucro.</p>" + ir);
+          var grande = function (n, mais, menos) {
+            return n == null ? "" : "<p style='margin-bottom:0'>" + (n < 0 ? menos : mais) + "</p><p class='numero-grande " + (n < 0 ? "ruim" : "bom") + "' style='margin-top:0'>" + moeda(Math.abs(n)) + "</p>";
+          };
+          var plural = function (n, um, varios) { return n + " " + (n === 1 ? um : varios); };
+          var html = grande(r.economia, "Economia em relação ao valor padrão", "Gasto acima do valor padrão") + grande(r.lucro, "Lucro previsto se vender tudo", "Prejuízo previsto se vender tudo");
+          if (r.economia == null && r.lucro == null) html += "<p>Nenhuma compra deste mês tem valor padrão.</p>";
+          var fora = [];
+          if (r.semTabela) fora.push(plural(r.semTabela, "item sem valor na tabela", "itens sem valor na tabela"));
+          if (r.semDados) fora.push(plural(r.semDados, "item sem quantidade ou valor", "itens sem quantidade ou valor"));
+          if (fora.length) html += "<div class='msg atencao'>Ficaram fora da conta: " + fora.join(" e ") + ". Entraram " + moeda(r.coberto) + " de " + moeda(r.total) + " em compras.</div>";
+          if (r.repetidos.length) html += "<div class='msg atencao'>Produto repetido na tabela, com valores diferentes (fora da conta): " + r.repetidos.map(esc).join(", ") + ".</div>";
+          if (r.produtos.length) {
+            var cel = function (n) { return "<td class='num'>" + (n == null ? "—" : "<span class='" + (n < 0 ? "ruim" : "bom") + "'>" + (n < 0 ? "−" : "") + brl(Math.abs(n)) + "</span>") + "</td>"; };
+            html += "<details><summary>Ver por produto</summary><table><tr><th>Produto</th>" + (r.temPadrao ? "<th class='num'>Economia</th>" : "") + (r.temVenda ? "<th class='num'>Lucro</th>" : "") + "</tr>" +
+              r.produtos.map(function (p) {
+                return "<tr><td style='overflow-wrap:anywhere'>" + esc(p.nome) + "<br><span class='suave'>" + numeroBR(p.quantidade, "quantidade") + (p.unidade ? " " + esc(p.unidade) : "") + " · pagou " + moeda(p.pago) + "</span></td>" + (r.temPadrao ? cel(p.economia) : "") + (r.temVenda ? cel(p.lucro) : "") + "</tr>";
+              }).join("") + "</table>" + (r.maisProdutos ? "<p class='suave'>E mais " + r.maisProdutos + ", já somados acima.</p>" : "") + "</details>";
+          }
+          var v = r.previsao;
+          html += "<h3>Previsão para os próximos 30 dias</h3>";
+          if (v.produtos) {
+            var linhas = [];
+            if (v.economia != null) linhas.push(diferenca(v.economia, "Economia de ", "Gasto acima do padrão: ", "Sem economia"));
+            if (v.lucro != null) linhas.push(diferenca(v.lucro, "Lucro de ", "Prejuízo de ", "Sem lucro"));
+            html += "<p>" + linhas.join("<br>") + "</p><p class='suave'>É uma estimativa: supõe que você compre no ritmo dos últimos 90 dias e pelo último preço pago. Conta com " + plural(v.produtos, "produto", "produtos") + (v.semHistorico ? "; " + plural(v.semHistorico, "ainda não tem", "ainda não têm") + " 90 dias de histórico" : "") + ".</p>";
+          } else html += "<p class='suave'>Aparece quando um produto da tabela tiver pelo menos 90 dias de compras na planilha.</p>";
+          caixa.innerHTML = html + ir;
+        }).catch(function (e) { caixa.innerHTML = ""; erro(e); });
+      }
       function carregarResumo() {
+        carregarEconomia();
         $("rs-conteudo").innerHTML = "<p class='suave'>Carregando…</p>";
         chamar("ceResumo", $("rs-mes").value).then(function (r) {
           var dif = r.anterior ? Math.round((r.total / r.anterior - 1) * 100) : null;
@@ -1111,6 +1276,7 @@
         $("au-email").checked = !!a.avisarEmail;
         $("au-sefaz").checked = !!estado.sefaz;
         $("au-comprovantes").checked = !!estado.comprovantes;
+        $("au-cheio").checked = !!estado.valorCheio;
         $("aj-versao").textContent = "Versão do app: " + estado.versao;
         desenharTeste();
         $("au-pasta-link").innerHTML = a.pastaId ? "Coloque as notas nesta pasta: <a href='https://drive.google.com/drive/folders/" + esc(a.pastaId) + "' target='_blank' rel='noopener'>Notas a lançar</a>" : "";
@@ -1127,7 +1293,7 @@
             (u.detalhes && u.detalhes.length ? "<ul class='probs'>" + u.detalhes.map(function (d) { return "<li>" + esc(d) + "</li>"; }).join("") + "</ul>" : "") + "</div>";
       }
       function salvarAutomacao() {
-        chamar("ceSalvarAutomacao", { gmail: $("au-gmail").checked, marcador: $("au-marcador").value, pasta: $("au-pasta").checked, avisarEmail: $("au-email").checked, sefaz: $("au-sefaz").checked, comprovantes: $("au-comprovantes").checked })
+        chamar("ceSalvarAutomacao", { gmail: $("au-gmail").checked, marcador: $("au-marcador").value, pasta: $("au-pasta").checked, avisarEmail: $("au-email").checked, sefaz: $("au-sefaz").checked, comprovantes: $("au-comprovantes").checked, valorCheio: $("au-cheio").checked })
           .then(function (e) { aplicarEstado(e); aviso("Ajustes salvos."); mostrarAjustes(); })
           .catch(erro);
       }
