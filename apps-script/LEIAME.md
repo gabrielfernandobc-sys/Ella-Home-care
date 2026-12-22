@@ -78,15 +78,19 @@ Esqueceu o link? Na planilha, menu **Compras Express → Link para abrir no celu
    - Se tiver **código de barras ou QR Code**, deixe ele aparecer na foto. Ou toque em **🔍 Ler código de barras ao vivo**
      e aponte a câmera (se o celular não deixar abrir a câmera por ali, o botão some e a foto faz o mesmo papel).
      Depois de ler o código, dá para tirar a foto da nota (para os itens) ou **enviar só o código**.
+   - Pode fotografar uma nota atrás da outra: elas entram na fila.
    - **Nota comprida?** Marque *"As próximas fotos são da MESMA nota"*, tire uma foto de cada parte e toque em **Ler esta nota**.
    - **Sem internet?** As notas ficam guardadas no celular e são enviadas sozinhas quando o sinal voltar (com o app aberto).
-3. Confira cada linha:
+   - **Compra sem nota?** Toque em **✍️ Compra sem nota: digitar**.
+3. Confira cada nota. Ela aparece resumida, e só o que precisa de atenção vem aberto. Toque num item para ver os campos.
+   - **👁 Conferir com a foto** deixa a foto presa no alto da tela enquanto você confere os campos.
+   - **+ Faltou um item** inclui um item que a foto não pegou; **Tirar este item** remove o que não era produto.
    - 🟢 **verde**: está tudo conferido;
    - 🟡 **amarelo**: complete ou confira os campos destacados (inclui *preço bem acima do normal*);
    - 🔴 **vermelho**: tem erro ou a nota já está na planilha. Só entra com **Lançar mesmo assim**.
-   Os botões 🟡 / 🔴 / 🟢 mostram só as linhas daquela cor. O número amarelo ao lado do nome do app é quantas linhas
+   Os botões 🟡 / 🔴 / 🟢 mostram só os itens daquela cor. O número amarelo ao lado do nome do app é quantos itens
    esperam conferência.
-4. Marque **Conferi, pode lançar** e toque em **Lançar na planilha**.
+4. Marque as caixinhas, ou toque em **✓ Conferi esta nota toda**, e depois em **Lançar na planilha**.
 
 **Menos amarelo com o tempo:** quando o CNPJ da nota já aparece na sua planilha, o fornecedor fica com o mesmo nome que
 você já usa (e deixa de pedir conferência). Um produto que já foi lançado com uma categoria recebe a mesma categoria.
@@ -96,6 +100,12 @@ As linhas novas entram **depois da última compra** (antes da linha de totais, s
 Nada do que já existe é apagado ou mudado. Se você mandar a mesma nota duas vezes, o app avisa e não duplica. Isso vale
 também quando você corrige o CNPJ ou o número à mão.
 
+- **📦 Produtos:** procure um produto e veja quanto pagou da última vez, o menor preço em 12 meses e de quem comprou.
+  Também mostra o que **talvez esteja na hora de comprar** (pelo ritmo das compras, com botão para copiar a lista) e as
+  **validades próximas**. Só lê a planilha, e não sabe quanto ainda há no estoque.
+- **Lote e validade:** se a planilha tiver as colunas **Lote** e **Validade**, o app preenche com o que vem no XML da nota
+  (escolha em **Ajustes → Mudar colunas ou aba**). Produto vencido ou com menos de 30 dias fica amarelo. Em foto e PDF,
+  esses campos ficam vazios para você preencher.
 - **📊 Resumo:** total do mês, por categoria, por fornecedor e os últimos 6 meses. Só lê a planilha.
 - **🕘 Histórico → Desfazer o último lote:** apaga só as linhas que o app criou, e só se ninguém mexeu nelas depois.
 - **⚙️ Ajustes → Buscar notas sozinho** (vem desligado):
@@ -104,6 +114,9 @@ também quando você corrige o CNPJ ou o número à mão.
   - **Pasta do Drive:** cria a pasta **"Notas a lançar"**. O que você colocar lá entra na revisão.
   - Tudo cai na **revisão**: nada é lançado sem você conferir. Cada anexo é lido uma vez só.
   - **Aviso por e-mail** (opcional): quando a busca encontra notas, chega um e-mail para você dizendo só quantas linhas há.
+- **⚙️ Ajustes → Comprovantes** (vem desligado): guarda uma cópia de cada nota na pasta **"Compras Express — Comprovantes"**
+  do seu Drive, separada por mês. As fotos são guardadas em preto e branco. Se a planilha tiver uma coluna **Comprovante**,
+  o app coloca o link. Se a cópia não puder ser guardada, a nota não entra na revisão e o app avisa.
 - **⚙️ Ajustes → Cupom fiscal (experimental):** com o QR Code do cupom (NFC-e), o app busca os itens no site oficial da
   Sefaz (só endereços .gov.br). Os itens só entram se cada um conferir e a soma bater com o total; senão, aparece um aviso.
   Cada estado tem um site diferente, por isso pode não funcionar no seu.
@@ -117,7 +130,7 @@ Quando você corrige o nome de um produto ou fornecedor, o app aprende e corrige
 | Permissão pedida | Para quê |
 |---|---|
 | Planilhas | ler o cabeçalho e acrescentar linhas na sua planilha |
-| Documentos + Drive | criar o documento temporário que lê o texto da foto (apagado na hora) e ler a pasta "Notas a lançar" |
+| Documentos + Drive | criar o documento temporário que lê o texto da foto (apagado na hora), ler a pasta "Notas a lançar" e guardar os comprovantes (se você ligar) |
 | Gmail (**só leitura**) | procurar anexos de notas, só se você ligar em Ajustes. O app **não envia, não apaga e não marca** e-mails |
 | Executar quando você não está usando | a busca diária, só se você ligar |
 | Enviar e-mail como você | só o aviso de notas novas, só para você, só se você ligar |
@@ -127,6 +140,8 @@ Quando você corrige o nome de um produto ou fornecedor, o app aprende e corrige
 
 - Tudo fica na **sua conta Google**: a planilha, as abas ocultas do app (`CE_Pendentes`, `CE_Registro`, `CE_DePara`,
   `CE_Importados`) e o documento temporário de leitura, que é apagado logo depois.
+- A foto fica guardada **só no seu celular** enquanto a nota está na revisão, e é apagada depois.
+- Os **comprovantes** (se você ligar) são cópias da nota inteira. Se ela tiver nome de paciente, a cópia também terá.
 - Nada é enviado para empresas de IA. A leitura do código de barras acontece **no próprio celular**.
 - CPF e nome de paciente que apareçam na nota são apagados do texto antes de qualquer coisa ser guardada. O app nem lê o
   destinatário da NF-e nem as informações complementares.
@@ -148,6 +163,8 @@ Comece sempre por **⚙️ Ajustes → Testar tudo**: ele aponta o que falta.
 - **O código de barras não foi lido** → aproxime a câmera, ou tire uma foto só do código. Se mesmo assim não ler, o app
   usa o texto normalmente.
 - **Pede para fazer login no celular** → abra o link com a **mesma conta Google** dona da planilha.
+- **"Não deu para lançar. A planilha ficou como estava"** → o Google recusou algum valor. O motivo mais comum é uma coluna
+  com **lista de opções** (ex.: Categoria) que não tem aquele valor. Corrija o campo na revisão e tente de novo.
 - **"Lançar" demora** → o Google leva alguns segundos. Não feche a tela até aparecer a mensagem verde.
 - **"Há outra operação em andamento"** → alguém (ou a busca automática) está lançando ao mesmo tempo. Espere alguns
   segundos e tente de novo. É isso que impede duas pessoas de gravarem uma por cima da outra.

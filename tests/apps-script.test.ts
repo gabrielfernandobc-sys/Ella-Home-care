@@ -227,3 +227,46 @@ describe("melhorias: histórico da planilha, Sefaz, itens e relatório de erro",
   });
 });
 
+describe("lote, validade e produtos", () => {
+  const comRastro = montarXmlNfe(NOTAS[0]).replace("</prod>", "<rastro><nLote>AB12</nLote><qLote>6</qLote><dFab>2026-01-01</dFab><dVal>2027-05-31</dVal></rastro><rastro><nLote>AB13</nLote><qLote>4</qLote><dFab>2026-01-01</dFab><dVal>2026-12-10</dVal></rastro></prod>");
+
+  it("lote e validade vêm do XML; validade curta ou vencida vira aviso", () => {
+    const d = L.ceLerXml(comRastro);
+    expect(d.itens[0]).toMatchObject({ lote_produto: "AB12; AB13", validade: "2026-12-10", validades: ["2026-12-10", "2027-05-31"] });
+    expect(d.itens[1]).toMatchObject({ lote_produto: null, validade: null });
+    const linhas = L.ceLinhasDoDocumento(d, { granularidade: "item" });
+    expect(L.ceValidar(linhas, d, ops)[0].map((p: { msg: string }) => p.msg)).toEqual(["Validade curta: vence em 10/12/2026. Confira."]);
+    expect(L.ceValidar(linhas, d, { ...ops, hoje: "2026-12-20" })[0][0].msg).toMatch(/vencido/);
+    expect(L.ceValorCelula("validade", "2026-12-10")).toBeInstanceOf(Date);
+  });
+
+  it("“Lote” é o do fabricante só quando a planilha tem coluna de validade", () => {
+    expect(L.ceProporMapeamento(["Data", "Produto", "Lote", "Validade"], "item", [])).toEqual(["data", "descricao", "lote_produto", "validade"]);
+    expect(L.ceProporMapeamento(["Data", "Produto", "Lote"], "item", [])).toEqual(["data", "descricao", "lote"]);
+    // Vencimento costuma ser o do boleto: não é sugerido como validade.
+    expect(L.ceProporMapeamento(["Data", "Produto", "Vencimento"], "item", [])[2]).toBeNull();
+  });
+
+  it("nome de paciente no nome do produto é apagado; leito hospitalar continua", () => {
+    const xml = montarXmlNfe(NOTAS[0]).replace(/<xProd>[^<]*</, "<xProd>FRALDA G PACIENTE: FULANO DE TAL<");
+    expect(L.ceLerXml(xml).itens[0].descricao).toBe("FRALDA G PACIENTE: [removido]");
+    expect(L.ceLerXml(xml.replace(/FRALDA[^<]*/, "LENCOL P/ LEITO HOSPITALAR")).itens[0].descricao).toBe("LENCOL P/ LEITO HOSPITALAR");
+    expect(L.ceMascarar("CPF: 12345678909 total 5")).toBe("[CPF removido] total 5");
+  });
+
+  it("caixa e unidade nunca se misturam, e 1,234 vindo da célula não vira 1234", () => {
+    const r = (data: string, unidade: string, unitario: number) => ({ data, descricao: "Gaze", unidade, unitario });
+    const c = L.ceConsultarProdutos([r("2026-11-01", "CX", 90), r("2026-11-02", "UN", 1.234)], "gaze", "2026-11-25");
+    expect(c.itens.map((i: { unidade: string; menor: { unitario: number } }) => [i.unidade, i.menor.unitario])).toEqual([["UN", 1.234], ["CX", 90]]);
+  });
+
+  it("validades: só as próximas, com lote; e texto perigoso ganha apóstrofo", () => {
+    const v = L.ceValidadesProximas([{ descricao: "Soro", validade: "10/12/2026", lote_produto: "X1", quantidade: 5 }, { descricao: "Gaze", validade: "10/12/2028" }, { descricao: "Sem" }], "2026-11-25", 90);
+    expect(v).toEqual([{ nome: "Soro", lote: "X1", validade: "2026-12-10", quantidade: 5, faltam: 15 }]);
+    expect(["=A1", "+5", "-1", "@x", "0012", "12e5", "nota 1.pdf"].map(L.ceTextoSeguro)).toEqual(["'=A1", "'+5", "'-1", "'@x", "'0012", "'12e5", "nota 1.pdf"]);
+  });
+
+  it("resumo conta as linhas sem data ou valor em vez de sumir com elas", () => {
+    expect(L.ceResumir([{ data: "2026-11-01", total_item: 10 }, { data: "nov", total_item: 5 }], "2026-11", "item")).toMatchObject({ total: 10, semDataOuValor: 1 });
+  });
+});

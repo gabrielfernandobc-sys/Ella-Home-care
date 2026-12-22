@@ -306,6 +306,198 @@ describe("Apps Script: fluxo completo na planilha simulada", () => {
   });
 });
 
+type Pend = { id: string; arquivoId: string; cor: string; aprovada: boolean; duplicata: string | null; links: string[]; valores: Record<string, unknown>; problemas: { campo?: string; nivel: string; msg: string }[] };
+const mandarXml = (ctx: ReturnType<typeof ambiente>["ctx"], i: number, extra = "") => ctx.ceProcessar({ nome: `n${i}.xml`, mime: "text/xml", base64: b64(montarXmlNfe(NOTAS[i]) + extra) });
+
+describe("Apps Script: correções da verificação", () => {
+  it("nome de anexo que parece fórmula nunca vira fórmula nas abas do app", () => {
+    const { ctx, abas } = ambiente({ gmail: [{ id: "m1", anexos: [{ nome: '=IMPORTXML("http://exemplo.invalid","a").xml', conteudo: montarXmlNfe(NOTAS[0]) }] }] });
+    configurar(ctx);
+    ctx.ceSalvarAutomacao({ gmail: true, pasta: false });
+    expect(ctx.ceBuscarAgora().linhas).toBe(3);
+    const p: Pend[] = ctx.cePendentes();
+    ctx.ceEditar(p[0].id, "descricao", "=1+1");
+    ctx.ceAprovarVerdes();
+    ctx.ceLancar();
+    for (const a of abas.filter((x) => x.nome.startsWith("CE_"))) expect(a.formulas.flat().filter(Boolean), a.nome).toEqual([]);
+    expect(ctx.ceHistorico()[0].arquivos).toEqual(['=IMPORTXML("http://exemplo.invalid","a").xml']);
+  });
+
+  it("se o Google recusar um valor no meio do lançamento, a planilha volta a ficar como estava", () => {
+    const { ctx, compras } = ambiente();
+    configurar(ctx);
+    mandarXml(ctx, 0);
+    ctx.ceAprovarVerdes();
+    const antes = JSON.stringify([compras.dados, compras.formulas]);
+    compras.recusar = (v) => typeof v === "string" && /SERINGA/.test(v);
+    expect(() => ctx.ceLancar()).toThrow(/A planilha ficou como estava/);
+    expect(JSON.stringify([compras.dados, compras.formulas])).toBe(antes);
+    expect(ctx.cePendentes()).toHaveLength(3);
+    expect(ctx.ceHistorico()).toHaveLength(0);
+    compras.recusar = null;
+    expect(ctx.ceLancar().lancadas).toBe(3); // tentar de novo funciona e não duplica
+    expect(compras.getLastRow()).toBe(6);
+  });
+
+  it("número ou data mal digitados avisam e mantêm o valor anterior", () => {
+    const { ctx } = ambiente();
+    configurar(ctx);
+    mandarXml(ctx, 0);
+    const p: Pend = ctx.cePendentes()[0];
+    expect(() => ctx.ceEditar(p.id, "quantidade", "1o")).toThrow(/não é um número/);
+    expect(() => ctx.ceEditar(p.id, "data", "31/02/2026")).toThrow(/não é uma data/);
+    expect(() => ctx.ceEditar(p.id, "lote", "x")).toThrow(/não pode ser mudado/);
+    expect(ctx.cePendentes()[0].valores).toEqual(p.valores);
+  });
+
+  it("lança só as linhas que a pessoa está vendo marcadas", () => {
+    const { ctx } = ambiente();
+    configurar(ctx);
+    mandarXml(ctx, 0);
+    const p: Pend[] = ctx.ceAprovarVerdes();
+    expect(ctx.ceLancar([p[0].id]).lancadas).toBe(1);
+    expect(ctx.cePendentes()).toHaveLength(2);
+  });
+
+  it("o resto de uma nota lançada em parte não é repetido de si mesmo", () => {
+    const { ctx } = ambiente();
+    configurar(ctx);
+    mandarXml(ctx, 0);
+    ctx.ceLancar([ctx.ceAprovarVerdes()[0].id]);
+    const resto: Pend[] = ctx.ceEditar(ctx.cePendentes()[0].id, "descricao", "Seringa 5 ml");
+    expect(resto.map((x) => [x.cor, x.duplicata])).toEqual([["verde", null], ["verde", null]]);
+    // Outra cópia da mesma nota continua vermelha.
+    mandarXml(ctx, 0, "\n");
+    expect(ctx.cePendentes().at(-1).cor).toBe("vermelho");
+  });
+
+  it("tirar uma nota da revisão libera a outra que estava vermelha por repetição", () => {
+    const { ctx } = ambiente();
+    configurar(ctx);
+    mandarXml(ctx, 0);
+    mandarXml(ctx, 0, "\n");
+    const p: Pend[] = ctx.cePendentes();
+    expect(p[3].duplicata).toMatch(/na revisão/);
+    const depois: Pend[] = ctx.ceDescartarArquivo(p[0].arquivoId);
+    expect(depois.map((x) => x.cor)).toEqual(["verde", "verde", "verde"]);
+  });
+
+  it("depois de desfazer, a nota pode ser enviada de novo sem duplicata falsa guardada", () => {
+    const { ctx, compras } = ambiente();
+    configurar(ctx);
+    mandarXml(ctx, 0);
+    ctx.ceAprovarVerdes();
+    ctx.ceLancar();
+    mandarXml(ctx, 2); // guarda o índice com a nota 0 na planilha
+    ctx.ceDesfazer();
+    // Alguém digita 3 linhas na planilha: ela volta ao mesmo tamanho de quando o índice foi guardado.
+    compras.insertRowsAfter(2, 3);
+    ctx.ceDescartarArquivo(ctx.cePendentes()[0].arquivoId);
+    expect(mandarXml(ctx, 0).ok).toBe(true);
+    expect(ctx.cePendentes()[0].duplicata).toBeNull();
+  });
+
+  it("desfaz mesmo quando a planilha mostra os números arredondados", () => {
+    const { ctx, compras } = ambiente();
+    configurar(ctx);
+    compras.formato = (v) => String(Math.round(v));
+    mandarXml(ctx, 0);
+    ctx.ceAprovarVerdes();
+    ctx.ceLancar();
+    expect(ctx.ceDesfazer().removidas).toBe(3);
+  });
+
+  it("toda mudança na revisão usa a trava", () => {
+    const { ctx, travas } = ambiente();
+    configurar(ctx);
+    mandarXml(ctx, 0);
+    const p: Pend = ctx.cePendentes()[0];
+    for (const f of [() => ctx.ceEditar(p.id, "unidade", "CX"), () => ctx.ceAprovar(p.id, true, false), () => ctx.ceAprovarVarias({ [p.id]: false }), () => ctx.ceAprovarVerdes(), () => ctx.ceAdicionarItem(p.arquivoId), () => ctx.ceRemoverItem(p.id), () => ctx.ceNovaManual(), () => ctx.ceDescartarArquivo(p.arquivoId)]) {
+      const n = travas.length;
+      f();
+      expect(travas.length, f.toString()).toBe(n + 1);
+    }
+  });
+});
+
+describe("Apps Script: revisão, produtos e comprovantes", () => {
+  it("marcar várias de uma vez nunca marca linha vermelha", () => {
+    const { ctx } = ambiente();
+    configurar(ctx);
+    mandarXml(ctx, 0);
+    mandarXml(ctx, 0, "\n");
+    const todas = Object.fromEntries(ctx.cePendentes().map((p: Pend) => [p.id, true]));
+    const p: Pend[] = ctx.ceAprovarVarias(todas);
+    expect(p.map((x) => x.aprovada)).toEqual([true, true, true, false, false, false]);
+  });
+
+  it("item que faltou entra vazio e amarelo; tirar um item acusa a diferença do total", () => {
+    const { ctx } = ambiente();
+    configurar(ctx);
+    mandarXml(ctx, 0);
+    let p: Pend[] = ctx.ceAdicionarItem(ctx.cePendentes()[0].arquivoId);
+    expect(p).toHaveLength(4);
+    expect(p[3].cor).toBe("amarelo");
+    expect(p[3].valores).toMatchObject({ fornecedor: NOTAS[0].fornecedor, descricao: null, total_item: null, quantidade: null });
+    p = ctx.ceRemoverItem(p[3].id);
+    expect(p.map((x) => x.cor)).toEqual(["verde", "verde", "verde"]);
+    p = ctx.ceRemoverItem(p[0].id);
+    expect(p[0].problemas.some((x) => /soma dos itens/.test(x.msg))).toBe(true);
+    p = ctx.ceRemoverItem(p[0].id);
+    expect(() => ctx.ceRemoverItem(p[0].id)).toThrow(/único item/);
+  });
+
+  it("compra digitada à mão começa vazia e passa pela mesma conferência", () => {
+    const { ctx, compras } = ambiente();
+    configurar(ctx);
+    let p: Pend[] = ctx.ceNovaManual();
+    expect(p[0].cor).toBe("amarelo");
+    for (const [c, v] of [["data", "20/11/2026"], ["fornecedor", "Feira Exemplo"], ["descricao", "Fruta"], ["total_item", "12,50"]]) p = ctx.ceEditar(p[0].id, c, v);
+    expect(p[0].cor).toBe("verde");
+    expect(ctx.ceLancar().lancadas).toBe(0); // ainda falta a pessoa marcar
+    ctx.ceAprovar(p[0].id, true, false);
+    expect(ctx.ceLancar().lancadas).toBe(1);
+    expect(compras.dados[2][7]).toBe(12.5);
+  });
+
+  it("comprovantes: guarda antes de entrar na revisão; se falhar, a nota não entra", () => {
+    const cheio = ambiente({ driveCheio: true });
+    configurar(cheio.ctx);
+    cheio.ctx.ceSalvarAutomacao({ comprovantes: true });
+    expect(mandarXml(cheio.ctx, 0)).toMatchObject({ ok: false, mensagem: expect.stringMatching(/comprovante/) });
+    expect(cheio.ctx.cePendentes()).toHaveLength(0);
+
+    const { ctx, guardados } = ambiente();
+    configurar(ctx);
+    mandarXml(ctx, 2);
+    expect(guardados).toHaveLength(0); // desligado por padrão
+    ctx.ceSalvarAutomacao({ comprovantes: true });
+    mandarXml(ctx, 0);
+    expect(guardados).toEqual([{ id: "arquivo-1", nome: "n0.xml", pasta: "comprovantes/2026-11", lixo: false }]);
+    const p: Pend = ctx.cePendentes().at(-1);
+    expect(p.links).toEqual(["https://drive.google.com/file/d/arquivo-1/view"]);
+    expect(p.valores.comprovante).toBe(p.links[0]);
+    ctx.ceDescartarArquivo(p.arquivoId);
+    expect(guardados[0].lixo).toBe(true);
+  });
+
+  it("produtos: último preço, menor preço e hora de repor, sem mexer na planilha", () => {
+    const { ctx, compras } = ambiente();
+    compras.insertRowsAfter(2, 4);
+    [[8, 1, 40, "Loja A"], [8, 29, 38, "Loja B"], [9, 26, 45, "Loja A"]].forEach(([m, d, v, f], i) =>
+      compras.getRange(3 + i, 1, 1, 8).setValues([[new Date(2026, m as number, d as number), f, "", "'" + i, "Luva Procedimento M", 1, v, v]]));
+    compras.getRange(6, 1, 1, 8).setValues([[new Date(2026, 9, 26), "Loja A", "", "'9", "Luva Procedimento G", 1, 50, 50]]);
+    configurar(ctx);
+    const antes = JSON.stringify(compras.dados);
+    const b = ctx.ceProdutos("procedimento LUVA m").busca;
+    expect(b.total).toBe(2); // "m" também está em "procedimento"
+    const m = b.itens.find((x: { nome: string }) => x.nome.endsWith("M"));
+    expect(m).toMatchObject({ vezes: 3, ritmo: 28, ultima: { data: "2026-10-26", unitario: 45, fornecedor: "Loja A" }, menor: { unitario: 38, fornecedor: "Loja B" } });
+    expect(ctx.ceProdutos("").repor.map((x: { nome: string }) => x.nome)).toEqual(["Luva Procedimento M"]);
+    expect(JSON.stringify(compras.dados)).toBe(antes);
+  });
+});
+
 function urlVersao() {
   return fs.readFileSync("apps-script/src/Servidor.js", "utf8").match(/var CE_URL_VERSAO = "([^"]+)"/)![1];
 }
