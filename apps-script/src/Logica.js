@@ -1159,7 +1159,7 @@ function ceAgruparProdutos(registros) {
       var o = String(r._original.descricao).trim();
       if (g.outros.indexOf(o) < 0) { g.outros.push(o); g.busca += " " + ceNormalizar(o); }
     }
-    g.compras.push({ data: data, fornecedor: String(r.fornecedor || "").trim(), unitario: ceNumero(r.unitario), quantidade: ceNumero(r.quantidade), nome: String(r.descricao).trim(), unidade: String(r.unidade || "").trim() });
+    g.compras.push({ data: data, fornecedor: String(r.fornecedor || "").trim(), cnpj: ceDigitos(r.cnpj), unitario: ceNumero(r.unitario), quantidade: ceNumero(r.quantidade), nome: String(r.descricao).trim(), unidade: String(r.unidade || "").trim() });
   });
   return Object.keys(grupos).map(function (k) {
     var g = grupos[k];
@@ -1196,6 +1196,7 @@ function ceFichaProduto(g, hoje) {
     vezes: g.compras.length,
     ultima: limpa(g.compras[0]),
     menor: limpa(menor),
+    fornecedores: cePorFornecedor(g.compras, hoje),
     compras: g.compras.slice(0, 6).map(limpa),
     ritmo: ceRitmo(g.compras),
     diasDesde: ceDias(g.compras[0].data, hoje),
@@ -1403,6 +1404,97 @@ function ceResumir(registros, mes, granularidade) {
   };
 }
 
+// ---------------------------------------------------------------- preço pago, venda, fornecedores e limite do mês
+
+/** Linhas lançadas pelo valor cheio passam a mostrar o preço pago (sem o desconto). As outras ficam como estão. */
+function cePrecosPagos(registros, descontos) {
+  var fila = JSON.parse(JSON.stringify(descontos || {}));
+  return registros.map(function (r) {
+    var total = ceNumero(r.total_item), q = ceNumero(r.quantidade), pago = cePagoNaLinha(r, fila);
+    if (total === null || pago === null || !(q > 0) || Math.abs(total - pago) < 0.005) return r;
+    return Object.assign({}, r, { unitario: ceArred(pago / q, 6) });
+  });
+}
+
+/** Preço de venda para ganhar "pct" por cento EM CIMA do custo. Arredonda o centavo para cima. */
+function cePrecoDeVenda(custo, pct) {
+  if (!(custo > 0) || !(pct > 0)) return null;
+  return Math.ceil(ceArred(custo * (100 + pct), 4)) / 100;
+}
+
+/** Último preço pago a cada fornecedor nos últimos 12 meses, do menor para o maior. "compras" vem da mais nova para a mais antiga. */
+function cePorFornecedor(compras, hoje) {
+  var lista = [], grupos = {}, pai = {};
+  var raiz = function (k) { while (pai[k]) k = pai[k]; return k; };
+  var validas = compras.map(function (c) {
+    var dias = ceDias(c.data, hoje), nome = ceNormalizar(c.fornecedor), cnpj = ceCnpjValido(c.cnpj) ? c.cnpj : "";
+    // Mesmo nome ou mesmo CNPJ = mesmo fornecedor, em qualquer ordem que as compras apareçam.
+    if (nome && cnpj && raiz("n" + nome) !== raiz("c" + cnpj)) pai[raiz("n" + nome)] = raiz("c" + cnpj);
+    return c.unitario > 0 && dias >= 0 && dias <= 365 && (nome || cnpj) ? { c: c, cnpj: cnpj, k: nome ? "n" + nome : "c" + cnpj } : null;
+  }).filter(Boolean);
+  validas.forEach(function (x) {
+    var k = raiz(x.k), c = x.c;
+    if (!grupos[k]) {
+      grupos[k] = { nome: c.fornecedor || ceFormatarCnpj(x.cnpj), unitario: c.unitario, data: c.data, quantidade: c.quantidade, vezes: 0 };
+      lista.push(grupos[k]);
+    }
+    grupos[k].vezes++;
+  });
+  return lista.sort(function (a, b) { return a.unitario - b.unitario || (a.data < b.data ? 1 : -1); });
+}
+
+/** Produtos em que a última compra saiu mais cara que o último preço de outro fornecedor (diferença de 1% ou mais). */
+function ceMaisBarato(registros, hoje) {
+  var out = [];
+  ceAgruparProdutos(registros).forEach(function (g) {
+    var l = cePorFornecedor(g.compras, hoje);
+    if (l.length < 2) return;
+    var atual = l.reduce(function (a, f) { return f.data > a.data ? f : a; }), melhor = l[0];
+    if (atual === melhor || atual.unitario < melhor.unitario * 1.01) return;
+    var dif = atual.unitario - melhor.unitario;
+    out.push({
+      nome: g.nome, unidade: g.unidade, atual: atual, melhor: melhor, pct: Math.round((dif / atual.unitario) * 100),
+      naUltima: atual.quantidade > 0 ? ceArred(dif * atual.quantidade) : null,
+    });
+  });
+  out.sort(function (a, b) { return (b.naUltima || 0) - (a.naUltima || 0); });
+  return { total: out.length, itens: out.slice(0, 15) };
+}
+
+/** Quanto foi pago no mês, já sem os descontos das linhas lançadas pelo valor cheio. */
+function ceGastoDoMes(registros, mes, granularidade, descontos) {
+  var campo = granularidade === "nota" ? "total_nota" : "total_item", soma = 0;
+  var fila = JSON.parse(JSON.stringify(descontos || {}));
+  registros.forEach(function (r) {
+    var d = ceData(r.data), v = ceNumero(r[campo] === undefined || r[campo] === "" ? (r.total_item || r.total_nota || "") : r[campo]);
+    if (!d || v === null || d.slice(0, 7) !== mes) return;
+    var cheio = ceNumero(r.total_cheio), desc = ceNumero(r.desconto), f = fila[ceChaveLinha(r)];
+    if (cheio !== null && desc !== null) v = cheio - desc;
+    else if (f && f.length) v -= f.shift();
+    soma += v;
+  });
+  return ceArred(soma);
+}
+
+/** Situação do limite do mês. Só informa: nunca impede um lançamento. */
+function ceLimite(gasto, limite, mes, hoje) {
+  var fim = new Date(Date.UTC(+mes.slice(0, 4), +mes.slice(5, 7), 0)).toISOString().slice(0, 10);
+  return {
+    mes: mes, limite: limite || null, gasto: gasto,
+    pct: limite ? Math.floor((gasto / limite) * 100 + 1e-9) : null,
+    resta: limite ? ceArred(limite - gasto) : null,
+    dias: hoje.slice(0, 7) === mes ? ceDias(hoje, fim) : null,
+  };
+}
+
+/** Aviso para depois de lançar: vazio enquanto o mês está abaixo de 80% do limite. */
+function ceAvisoLimite(l) {
+  if (!l.limite || l.gasto < l.limite * 0.8) return "";
+  var mes = l.mes.slice(5) + "/" + l.mes.slice(0, 4), quanto = ceMoeda(l.gasto) + " de " + ceMoeda(l.limite);
+  if (l.gasto > l.limite) return "O gasto de " + mes + " passou do limite em " + ceMoeda(-l.resta) + ": " + quanto + ".";
+  return "O gasto de " + mes + " já está em " + l.pct + "% do limite: " + quanto + ".";
+}
+
 // ---------------------------------------------------------------- nomes diferentes do mesmo produto
 
 var CE_UNIDADES_IGUAIS = { caixa: "cx", caixas: "cx", cxa: "cx", und: "un", unid: "un", unidade: "un", unidades: "un", pacote: "pct", pacotes: "pct", frasco: "fr", frascos: "fr", ampola: "amp", ampolas: "amp", comprimido: "cp", comprimidos: "cp", comp: "cp", cpr: "cp" };
@@ -1524,6 +1616,8 @@ if (typeof module !== "undefined") {
     ceTrocarValor: ceTrocarValor, ceTotalCheio: ceTotalCheio, ceChavesDaNota: ceChavesDaNota, ceIndicePadroes: ceIndicePadroes,
     ceComparar: ceComparar, ceEconomia: ceEconomia, ceListaPadroes: ceListaPadroes, ceChaveLinha: ceChaveLinha, ceChaveProduto: ceChaveProduto,
     ceRatearDesconto: ceRatearDesconto, ceTirarRateio: ceTirarRateio, ceParecidos: ceParecidos, ceMapaNomes: ceMapaNomes, ceNomePrincipal: ceNomePrincipal,
+    cePrecosPagos: cePrecosPagos, cePrecoDeVenda: cePrecoDeVenda, cePorFornecedor: cePorFornecedor, ceMaisBarato: ceMaisBarato,
+    ceGastoDoMes: ceGastoDoMes, ceLimite: ceLimite, ceAvisoLimite: ceAvisoLimite,
     ceAplicarNomes: ceAplicarNomes, ceSugerirIguais: ceSugerirIguais, ceUnidadeIgual: ceUnidadeIgual,
   };
 }

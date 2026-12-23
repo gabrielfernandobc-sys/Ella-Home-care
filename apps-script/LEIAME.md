@@ -111,6 +111,15 @@ também quando você corrige o CNPJ ou o número à mão.
 - **📦 Produtos → Valores padrão:** diga quanto cada produto costuma custar (**Valor padrão**) e, se você revende ou cobra
   por ele, o **Preço de venda**. Para começar rápido, preencha tudo com o último preço pago e ajuste depois. A tabela fica
   na aba **"Valores padrão"** da sua planilha, e você também pode editar ou colar valores lá.
+  - **Preço de venda pelo ganho:** escreva quanto quer ganhar em cima do que paga (com 30%, o que custou R$ 100,00 sai por
+    R$ 130,00). O app sugere o preço de cada produto pelo último preço pago e mostra quanto você ganha ou perde no preço
+    atual. Você toca para usar um por um ou preenche só os que estão sem preço. Impostos e outras despesas não entram.
+- **📦 Produtos → Onde paguei menos:** produtos em que a sua última compra saiu mais cara que o último preço de outro
+  fornecedor nos últimos 12 meses. Ao procurar um produto, toque em **Comparar fornecedores** para ver todos. Os preços são
+  de datas diferentes: confirme com o fornecedor antes de comprar.
+- **📊 Resumo → Limite de gasto por mês:** diga o máximo que quer gastar. O app mostra quanto já foi, quanto resta e avisa ao
+  lançar quando o mês chega a 80% ou passa do limite. Conta o que foi pago, sem os descontos, e nunca impede um lançamento.
+  O limite é seu: outra pessoa que usa o app na mesma planilha tem o dela.
 - **📊 Resumo → Economia e lucro:** junta as compras do mês com essa tabela.
   - **Economia** = valor padrão × quantidade − o que você pagou. **Lucro** = preço de venda × quantidade − o que você pagou.
   - A conta usa sempre o que foi pago, mesmo se a nota foi lançada pelo valor cheio.

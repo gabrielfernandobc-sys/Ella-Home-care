@@ -1162,7 +1162,7 @@ function ceAgruparProdutos(registros) {
       var o = String(r._original.descricao).trim();
       if (g.outros.indexOf(o) < 0) { g.outros.push(o); g.busca += " " + ceNormalizar(o); }
     }
-    g.compras.push({ data: data, fornecedor: String(r.fornecedor || "").trim(), unitario: ceNumero(r.unitario), quantidade: ceNumero(r.quantidade), nome: String(r.descricao).trim(), unidade: String(r.unidade || "").trim() });
+    g.compras.push({ data: data, fornecedor: String(r.fornecedor || "").trim(), cnpj: ceDigitos(r.cnpj), unitario: ceNumero(r.unitario), quantidade: ceNumero(r.quantidade), nome: String(r.descricao).trim(), unidade: String(r.unidade || "").trim() });
   });
   return Object.keys(grupos).map(function (k) {
     var g = grupos[k];
@@ -1199,6 +1199,7 @@ function ceFichaProduto(g, hoje) {
     vezes: g.compras.length,
     ultima: limpa(g.compras[0]),
     menor: limpa(menor),
+    fornecedores: cePorFornecedor(g.compras, hoje),
     compras: g.compras.slice(0, 6).map(limpa),
     ritmo: ceRitmo(g.compras),
     diasDesde: ceDias(g.compras[0].data, hoje),
@@ -1406,6 +1407,97 @@ function ceResumir(registros, mes, granularidade) {
   };
 }
 
+// ---------------------------------------------------------------- preço pago, venda, fornecedores e limite do mês
+
+/** Linhas lançadas pelo valor cheio passam a mostrar o preço pago (sem o desconto). As outras ficam como estão. */
+function cePrecosPagos(registros, descontos) {
+  var fila = JSON.parse(JSON.stringify(descontos || {}));
+  return registros.map(function (r) {
+    var total = ceNumero(r.total_item), q = ceNumero(r.quantidade), pago = cePagoNaLinha(r, fila);
+    if (total === null || pago === null || !(q > 0) || Math.abs(total - pago) < 0.005) return r;
+    return Object.assign({}, r, { unitario: ceArred(pago / q, 6) });
+  });
+}
+
+/** Preço de venda para ganhar "pct" por cento EM CIMA do custo. Arredonda o centavo para cima. */
+function cePrecoDeVenda(custo, pct) {
+  if (!(custo > 0) || !(pct > 0)) return null;
+  return Math.ceil(ceArred(custo * (100 + pct), 4)) / 100;
+}
+
+/** Último preço pago a cada fornecedor nos últimos 12 meses, do menor para o maior. "compras" vem da mais nova para a mais antiga. */
+function cePorFornecedor(compras, hoje) {
+  var lista = [], grupos = {}, pai = {};
+  var raiz = function (k) { while (pai[k]) k = pai[k]; return k; };
+  var validas = compras.map(function (c) {
+    var dias = ceDias(c.data, hoje), nome = ceNormalizar(c.fornecedor), cnpj = ceCnpjValido(c.cnpj) ? c.cnpj : "";
+    // Mesmo nome ou mesmo CNPJ = mesmo fornecedor, em qualquer ordem que as compras apareçam.
+    if (nome && cnpj && raiz("n" + nome) !== raiz("c" + cnpj)) pai[raiz("n" + nome)] = raiz("c" + cnpj);
+    return c.unitario > 0 && dias >= 0 && dias <= 365 && (nome || cnpj) ? { c: c, cnpj: cnpj, k: nome ? "n" + nome : "c" + cnpj } : null;
+  }).filter(Boolean);
+  validas.forEach(function (x) {
+    var k = raiz(x.k), c = x.c;
+    if (!grupos[k]) {
+      grupos[k] = { nome: c.fornecedor || ceFormatarCnpj(x.cnpj), unitario: c.unitario, data: c.data, quantidade: c.quantidade, vezes: 0 };
+      lista.push(grupos[k]);
+    }
+    grupos[k].vezes++;
+  });
+  return lista.sort(function (a, b) { return a.unitario - b.unitario || (a.data < b.data ? 1 : -1); });
+}
+
+/** Produtos em que a última compra saiu mais cara que o último preço de outro fornecedor (diferença de 1% ou mais). */
+function ceMaisBarato(registros, hoje) {
+  var out = [];
+  ceAgruparProdutos(registros).forEach(function (g) {
+    var l = cePorFornecedor(g.compras, hoje);
+    if (l.length < 2) return;
+    var atual = l.reduce(function (a, f) { return f.data > a.data ? f : a; }), melhor = l[0];
+    if (atual === melhor || atual.unitario < melhor.unitario * 1.01) return;
+    var dif = atual.unitario - melhor.unitario;
+    out.push({
+      nome: g.nome, unidade: g.unidade, atual: atual, melhor: melhor, pct: Math.round((dif / atual.unitario) * 100),
+      naUltima: atual.quantidade > 0 ? ceArred(dif * atual.quantidade) : null,
+    });
+  });
+  out.sort(function (a, b) { return (b.naUltima || 0) - (a.naUltima || 0); });
+  return { total: out.length, itens: out.slice(0, 15) };
+}
+
+/** Quanto foi pago no mês, já sem os descontos das linhas lançadas pelo valor cheio. */
+function ceGastoDoMes(registros, mes, granularidade, descontos) {
+  var campo = granularidade === "nota" ? "total_nota" : "total_item", soma = 0;
+  var fila = JSON.parse(JSON.stringify(descontos || {}));
+  registros.forEach(function (r) {
+    var d = ceData(r.data), v = ceNumero(r[campo] === undefined || r[campo] === "" ? (r.total_item || r.total_nota || "") : r[campo]);
+    if (!d || v === null || d.slice(0, 7) !== mes) return;
+    var cheio = ceNumero(r.total_cheio), desc = ceNumero(r.desconto), f = fila[ceChaveLinha(r)];
+    if (cheio !== null && desc !== null) v = cheio - desc;
+    else if (f && f.length) v -= f.shift();
+    soma += v;
+  });
+  return ceArred(soma);
+}
+
+/** Situação do limite do mês. Só informa: nunca impede um lançamento. */
+function ceLimite(gasto, limite, mes, hoje) {
+  var fim = new Date(Date.UTC(+mes.slice(0, 4), +mes.slice(5, 7), 0)).toISOString().slice(0, 10);
+  return {
+    mes: mes, limite: limite || null, gasto: gasto,
+    pct: limite ? Math.floor((gasto / limite) * 100 + 1e-9) : null,
+    resta: limite ? ceArred(limite - gasto) : null,
+    dias: hoje.slice(0, 7) === mes ? ceDias(hoje, fim) : null,
+  };
+}
+
+/** Aviso para depois de lançar: vazio enquanto o mês está abaixo de 80% do limite. */
+function ceAvisoLimite(l) {
+  if (!l.limite || l.gasto < l.limite * 0.8) return "";
+  var mes = l.mes.slice(5) + "/" + l.mes.slice(0, 4), quanto = ceMoeda(l.gasto) + " de " + ceMoeda(l.limite);
+  if (l.gasto > l.limite) return "O gasto de " + mes + " passou do limite em " + ceMoeda(-l.resta) + ": " + quanto + ".";
+  return "O gasto de " + mes + " já está em " + l.pct + "% do limite: " + quanto + ".";
+}
+
 // ---------------------------------------------------------------- nomes diferentes do mesmo produto
 
 var CE_UNIDADES_IGUAIS = { caixa: "cx", caixas: "cx", cxa: "cx", und: "un", unid: "un", unidade: "un", unidades: "un", pacote: "pct", pacotes: "pct", frasco: "fr", frascos: "fr", ampola: "amp", ampolas: "amp", comprimido: "cp", comprimidos: "cp", comp: "cp", cpr: "cp" };
@@ -1527,6 +1619,8 @@ if (typeof module !== "undefined") {
     ceTrocarValor: ceTrocarValor, ceTotalCheio: ceTotalCheio, ceChavesDaNota: ceChavesDaNota, ceIndicePadroes: ceIndicePadroes,
     ceComparar: ceComparar, ceEconomia: ceEconomia, ceListaPadroes: ceListaPadroes, ceChaveLinha: ceChaveLinha, ceChaveProduto: ceChaveProduto,
     ceRatearDesconto: ceRatearDesconto, ceTirarRateio: ceTirarRateio, ceParecidos: ceParecidos, ceMapaNomes: ceMapaNomes, ceNomePrincipal: ceNomePrincipal,
+    cePrecosPagos: cePrecosPagos, cePrecoDeVenda: cePrecoDeVenda, cePorFornecedor: cePorFornecedor, ceMaisBarato: ceMaisBarato,
+    ceGastoDoMes: ceGastoDoMes, ceLimite: ceLimite, ceAvisoLimite: ceAvisoLimite,
     ceAplicarNomes: ceAplicarNomes, ceSugerirIguais: ceSugerirIguais, ceUnidadeIgual: ceUnidadeIgual,
   };
 }
@@ -1557,7 +1651,7 @@ var CE_ABA_PADROES = "Valores padrão";
 var CE_COL_PADROES = ["Produto", "Unidade", "Valor padrão", "Preço de venda"];
 var CE_CAMPOS_NOTA = ["data", "fornecedor", "cnpj", "numero", "chave", "total_nota"];
 /** Versão deste código. A mais nova fica no arquivo apps-script/VERSAO do repositório público do projeto. */
-var CE_VERSAO = "2026.12.5";
+var CE_VERSAO = "2026.12.6";
 var CE_URL_VERSAO = "https://raw.githubusercontent.com/gabrielfernandobc-sys/Ella-Home-care/main/apps-script/VERSAO";
 var CE_LINHAS_INDICE = 5000;
 
@@ -2566,9 +2660,21 @@ function ceLancar(ids) {
     ceEsquecerIndice_();
     ceReverRepetidas_();
     SpreadsheetApp.flush();
-    return { lancadas: n, lote: lote, mensagem: n + " linha(s) lançada(s) na aba “" + cfg.aba + "”, linhas " + (depois + 1) + " a " + (depois + n) + "." };
+    return { lancadas: n, lote: lote, limite: ceAvisosDoLimite_(cfg, aprovadas), mensagem: n + " linha(s) lançada(s) na aba “" + cfg.aba + "”, linhas " + (depois + 1) + " a " + (depois + n) + "." };
   } finally {
     trava.releaseLock();
+  }
+}
+
+/** Meses das linhas lançadas que passaram de 80% do limite. Já está tudo gravado: um erro aqui só vira aviso. */
+function ceAvisosDoLimite_(cfg, linhas) {
+  if (!cfg.limiteMes) return "";
+  try {
+    var meses = {}, registros = ceRegistrosPlanilha_(cfg).registros;
+    linhas.forEach(function (p) { var d = ceData(ceJson_(p.valores, {}).data); if (d) meses[d.slice(0, 7)] = 1; });
+    return Object.keys(meses).sort().map(function (m) { return ceAvisoLimite(ceLimiteDoMes_(cfg, registros, m)); }).filter(Boolean).join(" ");
+  } catch (e) {
+    return "Não deu para conferir o limite do mês. Veja no Resumo.";
   }
 }
 
@@ -2667,7 +2773,35 @@ function ceResumo(mes) {
   var cfg = ceConfig_();
   if (!cfg || !cfg.aba) throw new Error("Configure a planilha primeiro.");
   if (!/^\d{4}-\d{2}$/.test(String(mes || ""))) mes = ceHoje_().slice(0, 7);
-  return ceResumir(ceRegistrosPlanilha_(cfg).registros, mes, cfg.granularidade);
+  var registros = ceRegistrosPlanilha_(cfg).registros, r = ceResumir(registros, mes, cfg.granularidade);
+  r.limite = ceLimiteDoMes_(cfg, registros, mes);
+  return r;
+}
+
+function ceLimiteDoMes_(cfg, registros, mes) {
+  return ceLimite(ceGastoDoMes(registros, mes, cfg.granularidade, ceDescontosLancados_(cfg)), cfg.limiteMes, mes, ceHoje_());
+}
+
+/** Limite de gasto por mês (vazio = sem limite). Fica nas configurações da pessoa, não na planilha. */
+function ceSalvarLimite(valor) {
+  return ceSalvarNumero_("limiteMes", valor, "Limite do mês", "em reais, como 5.000,00", null);
+}
+
+/** Quanto a pessoa quer ganhar em cima do custo, em % (vazio = não sugerir preço de venda). */
+function ceSalvarGanho(valor) {
+  return ceSalvarNumero_("ganho", String(valor === null || valor === undefined ? "" : valor).replace("%", ""), "Ganho", "em %, como 30", 1000);
+}
+
+function ceSalvarNumero_(campo, valor, nome, exemplo, maximo) {
+  return ceComTrava_(function () {
+    var cfg = ceConfig_();
+    if (!cfg || !cfg.aba) throw new Error("Configure a planilha primeiro.");
+    var texto = String(valor === null || valor === undefined ? "" : valor).trim(), n = ceNumero(texto);
+    if (texto && (!(n > 0) || (maximo && n > maximo))) throw new Error(nome + ": “" + texto + "” não serve. Digite " + exemplo + ". O anterior foi mantido.");
+    cfg[campo] = texto ? n : null;
+    ceGuardarConfig_(cfg);
+    return cfg[campo];
+  });
 }
 
 // ---------------------------------------------------------------- produtos (só lê a planilha)
@@ -2679,11 +2813,13 @@ function ceProdutos(busca) {
   var tem = function (c) { return cfg.mapeamento.indexOf(c) >= 0; };
   var res = { porItem: cfg.granularidade !== "nota" && tem("descricao") && tem("data"), temPreco: tem("unitario"), temValidade: tem("validade") };
   if (!res.porItem) return res;
-  var lidos = ceRegistrosPlanilha_(cfg).registros, registros = ceAplicarNomes(lidos, ceNomes_(cfg)), hoje = ceHoje_();
+  var lidos = ceRegistrosPagos_(cfg), registros = ceAplicarNomes(lidos, ceNomes_(cfg)), hoje = ceHoje_();
   if (String(busca || "").trim()) {
     res.busca = ceConsultarProdutos(registros, busca, hoje);
   } else {
     res.repor = ceHoraDeRepor(registros, hoje);
+    res.temFornecedor = res.temPreco && (tem("fornecedor") || tem("cnpj"));
+    if (res.temFornecedor) res.maisBarato = ceMaisBarato(registros, hoje);
     res.validades = res.temValidade ? ceValidadesProximas(lidos, hoje, 90) : [];
   }
   return res;
@@ -2746,14 +2882,21 @@ function ceConfigPorItem_() {
   return cfg;
 }
 
+/** Compras da planilha com o preço que foi pago de verdade (só lê). */
+function ceRegistrosPagos_(cfg) {
+  return cePrecosPagos(ceRegistrosPlanilha_(cfg).registros, ceDescontosLancados_(cfg));
+}
+
 function ceListarPadroes_(cfg, tabela) {
   var nomes = ceNomes_(cfg);
-  return ceListaPadroes(ceAplicarNomes(ceRegistrosPlanilha_(cfg).registros, nomes), tabela, ceSemUnidade_(cfg), nomes);
+  return ceListaPadroes(ceAplicarNomes(ceRegistrosPagos_(cfg), nomes), tabela, ceSemUnidade_(cfg), nomes);
 }
 
 function ceValoresPadrao() {
   var cfg = ceConfigPorItem_();
-  return ceListarPadroes_(cfg, ceLerPadroes_());
+  var r = ceListarPadroes_(cfg, ceLerPadroes_());
+  r.ganho = cfg.ganho || null;
+  return r;
 }
 
 /**
@@ -2806,6 +2949,32 @@ function ceCompletarPadroes() {
   });
 }
 
+/**
+ * Preenche o preço de venda de quem está sem, com o ganho escolhido em cima do último preço pago.
+ * Só escreve em célula vazia da aba "Valores padrão": preço, texto ou fórmula que já está lá não muda.
+ */
+function ceCompletarVenda() {
+  return ceComTrava_(function () {
+    var cfg = ceConfigPorItem_(), sem = ceSemUnidade_(cfg), tabela = ceLerPadroes_(), linhas = {}, novos = [], feitos = 0, sh = null, cols;
+    if (!(cfg.ganho > 0)) throw new Error("Diga primeiro quanto quer ganhar, em %.");
+    tabela.forEach(function (p) { var k = ceChaveProduto(p.produto, p.unidade, sem); (linhas[k] = linhas[k] || []).push(p); });
+    ceListarPadroes_(cfg, tabela).itens.forEach(function (p) {
+      var venda = cePrecoDeVenda(p.ultimo, cfg.ganho), dela = linhas[ceChaveProduto(p.produto, p.unidade, sem)] || [];
+      if (p.venda || !venda || dela.length > 1) return;
+      // Quem ainda não tem linha própria leva junto o valor padrão que já valia (o de um nome ligado).
+      if (!dela.length) return novos.push({ produto: p.produto, unidade: p.unidade, padrao: p.padrao, venda: venda });
+      sh = sh || ceAbaPadroes_();
+      cols = cols || ceColunasPadroes_(sh);
+      var cel = sh.getRange(dela[0].linha, cols[3] + 1);
+      if (cel.getFormulas()[0][0] || String(cel.getValues()[0][0]).trim()) return;
+      cel.setValue(venda);
+      feitos++;
+    });
+    if (novos.length) ceAcrescentarPadroes_(ceAbaPadroes_(), novos);
+    return feitos + novos.length;
+  });
+}
+
 /** Descontos das linhas lançadas pelo valor cheio (e não desfeitas). */
 function ceDescontosLancados_(cfg) {
   var out = {};
@@ -2843,7 +3012,7 @@ function ceNomes_(cfg) {
 
 /** Sugestões, o que já está junto e a lista de produtos para juntar à mão. */
 function ceNomesIguais() {
-  var cfg = ceConfigPorItem_(), nomes = ceNomes_(cfg), registros = ceAplicarNomes(ceRegistrosPlanilha_(cfg).registros, nomes);
+  var cfg = ceConfigPorItem_(), nomes = ceNomes_(cfg), registros = ceAplicarNomes(ceRegistrosPagos_(cfg), nomes);
   var juntos = !cePlanilha_().getSheetByName(CE_ABA_NOMES) ? [] : ceLerTabela_(CE_ABA_NOMES, CE_COL_NOMES)
     .filter(function (l) { return l.tipo === "igual"; })
     .map(function (l) {
