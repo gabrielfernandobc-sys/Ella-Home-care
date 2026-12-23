@@ -547,6 +547,56 @@ function ceTrocarValor(v, de, para, desconto) {
   return o;
 }
 
+/** Tira a divisão calculada: cada item volta a ter o desconto que veio na nota. */
+function ceTirarRateio(linhas, valor) {
+  var modo = valor === "cheio" ? "cheio" : "pago";
+  return linhas.map(function (v) {
+    if (!v._rateado) return v;
+    var o = ceTrocarValor(v, modo, modo, v._rateado.antes);
+    delete o._rateado;
+    return o;
+  });
+}
+
+/**
+ * Divide entre os itens a parte do desconto da nota que não veio separada, na proporção do valor cheio de cada um.
+ * É um valor CALCULADO: só roda quando a pessoa pede, fica marcado em "_rateado" (vira aviso) e pode ser desfeito.
+ * Quem já tem desconto (da nota ou digitado) não muda. A soma sai exata nos centavos.
+ * Se os itens não fecham com o total da nota, algum foi lido errado ou está faltando: nesse caso não divide.
+ */
+function ceRatearDesconto(linhasAntes, doc) {
+  var modo = doc.valor === "cheio" ? "cheio" : "pago", linhas = ceTirarRateio(linhasAntes, modo), total = doc.desconto || 0;
+  var vazio = function (x) { return x === null || x === undefined; };
+  if (linhas.some(function (v) { return vazio(v.total_item) || v.total_item < 0; })) throw new Error("Há item sem valor. Preencha o total de cada item antes de dividir o desconto.");
+  if (!linhas.length || vazio(linhas[0].total_nota)) throw new Error("Preencha o total da nota antes de dividir o desconto.");
+  var cheios = linhas.map(function (v) { return v.total_item + (modo === "pago" ? v.desconto || 0 : 0); });
+  var somar = function (l) { return l.reduce(function (a, b) { return a + b; }, 0); };
+  var livre = linhas.map(function (v) { return !(v.desconto > 0) && !v._desconto_fixo; });
+  var resto = ceArred(total - somar(linhas.map(function (v) { return v.desconto || 0; })));
+  if (resto < 0.01) throw new Error("Não há desconto para dividir nesta nota.");
+  var pago = somar(cheios) + (doc.acrescimos || 0) - total, daNota = linhas[0].total_nota - (modo === "cheio" ? total : 0);
+  if (Math.abs(pago - daNota) > Math.max(0.05, linhas.length * 0.01)) {
+    throw new Error("Os itens menos o desconto dão " + ceMoeda(pago) + ", mas o total da nota é " + ceMoeda(daNota) + ". Confira os itens antes de dividir.");
+  }
+  var base = somar(cheios.filter(function (c, i) { return livre[i]; })), centavos = Math.round(resto * 100);
+  if (resto > base + 0.001) throw new Error("O desconto que falta (" + ceMoeda(resto) + ") é maior que o valor dos itens sem desconto. Confira os descontos.");
+  var partes = cheios.map(function (c, i) {
+    var exato = livre[i] ? (centavos * c) / base : 0, inteiro = Math.floor(exato + 1e-9);
+    return { i: i, c: inteiro, sobra: exato - inteiro };
+  });
+  var faltam = centavos - somar(partes.map(function (p) { return p.c; }));
+  partes.slice().sort(function (a, b) { return b.sobra - a.sobra || a.i - b.i; }).forEach(function (p) {
+    if (faltam > 0 && livre[p.i] && (p.c + 1) / 100 <= cheios[p.i] + 0.001) { p.c++; faltam--; }
+  });
+  if (faltam) throw new Error("Não deu para dividir o desconto sem sobrar centavos. Preencha o desconto em cada item.");
+  return linhas.map(function (v, i) {
+    if (!partes[i].c) return v;
+    var o = ceTrocarValor(v, modo, modo, partes[i].c / 100);
+    o._rateado = { antes: vazio(v.desconto) ? null : v.desconto };
+    return o;
+  });
+}
+
 /** Valor cheio do item, para a coluna própria. Sem saber o desconto, fica vazio (nunca adivinha). */
 function ceTotalCheio(v, valor) {
   if (v.total_item === null || v.total_item === undefined) return null;
@@ -639,7 +689,7 @@ function ceValidar(linhas, doc, opcoes) {
   // Desconto da nota que não está em nenhum item. Com o valor cheio, ele não entra na conta.
   var resto = doc.valor === "cheio" ? 0 : Math.max(0, ceArred((doc.desconto || 0) - linhas.reduce(function (a, l) { return a + (l.desconto || 0); }, 0)));
   if (opcoes.granularidade !== "nota" && !doc.parcial && resto > 0.009) {
-    probs.push({ nivel: "aviso", campo: "desconto_nota", msg: "O desconto de " + ceMoeda(resto) + " não veio separado por item: os itens estão com o valor cheio. Escolha “Valor cheio” ou preencha o desconto em cada item." });
+    probs.push({ nivel: "aviso", campo: "desconto_nota", msg: "O desconto de " + ceMoeda(resto) + " não veio separado por item: os itens estão com o valor cheio. Toque em “Dividir o desconto entre os itens”, escolha “Valor cheio” ou preencha o desconto em cada item." });
   }
   if (opcoes.granularidade !== "nota" && !doc.parcial && p0.total_nota !== null && p0.total_nota !== undefined && linhas.length) {
     var valores = linhas.map(function (l) {
@@ -675,6 +725,9 @@ function ceValidar(linhas, doc, opcoes) {
     });
     if (l.quantidade != null && l.unitario != null && l.total_item != null && Math.abs(l.quantidade * l.unitario - l.total_item) > Math.max(0.02, Math.abs(l.total_item) * 0.005)) {
       p.push({ nivel: "aviso", campo: "total_item", msg: "Quantidade × unitário não bate com o total do item." });
+    }
+    if (l._rateado && (doc.valor !== "cheio" || usa("desconto"))) {
+      p.push({ nivel: "aviso", campo: "desconto", msg: "Desconto de " + ceMoeda(l.desconto) + " calculado pelo app: é a parte deste item no desconto da nota. Não está escrito na nota. Confira." });
     }
     var iso = ceData(l.validade);
     if (iso && hoje && ceDias(hoje, iso) <= 30) {
@@ -997,13 +1050,14 @@ function ceRegistrosDaGrade(valores, mapeamento) {
 }
 
 /** Índice para achar duplicatas e preços de referência. Os preços só vêm da coluna "valor unitário". */
-function ceIndiceDaPlanilha(registros) {
+function ceIndiceDaPlanilha(registros, nomes) {
   var chaves = {}, precos = {}, fornecedores = {}, categorias = {};
   registros.forEach(function (r) {
     ceChavesDocumento(r).forEach(function (k) { chaves[k] = 1; });
     var d = ceNormalizar(r.descricao);
     var u = ceNumero(r.unitario);
-    if (d && u !== null && u > 0) (precos[d] = precos[d] || []).push(u);
+    var dp = nomes ? ceNormalizar(ceNomePrincipal(r, nomes).descricao) : d;
+    if (dp && u !== null && u > 0) (precos[dp] = precos[dp] || []).push(u);
     // Nome do fornecedor como já está escrito na planilha, pelo CNPJ (válido). Vale o mais recente.
     var cnpj = ceDigitos(r.cnpj);
     var nome = String(r.fornecedor || "").trim();
@@ -1103,7 +1157,11 @@ function ceAgruparProdutos(registros) {
     var d = ceNormalizar(r.descricao), data = ceData(r.data);
     if (!d || !data) return;
     var k = d + "|" + ceNormalizar(r.unidade);
-    var g = (grupos[k] = grupos[k] || { busca: d, nome: "", unidade: "", compras: [] });
+    var g = (grupos[k] = grupos[k] || { busca: d, nome: "", unidade: "", compras: [], outros: [] });
+    if (r._original) {
+      var o = String(r._original.descricao).trim();
+      if (g.outros.indexOf(o) < 0) { g.outros.push(o); g.busca += " " + ceNormalizar(o); }
+    }
     g.compras.push({ data: data, fornecedor: String(r.fornecedor || "").trim(), unitario: ceNumero(r.unitario), quantidade: ceNumero(r.quantidade), nome: String(r.descricao).trim(), unidade: String(r.unidade || "").trim() });
   });
   return Object.keys(grupos).map(function (k) {
@@ -1137,6 +1195,7 @@ function ceFichaProduto(g, hoje) {
   return {
     nome: g.nome,
     unidade: g.unidade,
+    outros: g.outros,
     vezes: g.compras.length,
     ultima: limpa(g.compras[0]),
     menor: limpa(menor),
@@ -1188,13 +1247,22 @@ function ceChaveProduto(descricao, unidade, semUnidade) {
  * Tabela "Valores padrão" → índice por produto e unidade. O mesmo produto duas vezes com valores diferentes
  * não entra na conta (o app não escolhe por você) e volta em "repetidos".
  */
-function ceIndicePadroes(lista, semUnidade) {
-  var idx = {}, repetidos = {};
+function ceIndicePadroes(lista, semUnidade, nomes) {
+  var idx = {}, repetidos = {}, ligados = {}, proprios = {};
+  var por = function (onde, k, p) {
+    var a = onde[k];
+    if (a && (a.padrao !== p.padrao || a.venda !== p.venda)) repetidos[k] = p.produto;
+    else onde[k] = { padrao: p.padrao, venda: p.venda };
+  };
   lista.forEach(function (p) {
     if (!ceNormalizar(p.produto)) return;
-    var k = ceChaveProduto(p.produto, p.unidade, semUnidade), a = idx[k];
-    if (a && (a.padrao !== p.padrao || a.venda !== p.venda)) repetidos[k] = p.produto;
-    else idx[k] = { padrao: p.padrao, venda: p.venda };
+    var k = ceChaveProduto(p.produto, p.unidade, semUnidade), raiz = nomes ? ceRaiz(nomes, k) : k;
+    if (raiz === k) { proprios[k] = 1; por(idx, k, p); }
+    else ligados[raiz] = (ligados[raiz] || []).concat([p]);
+  });
+  // A linha do nome principal vale; a de um nome ligado só entra se o principal não está na tabela.
+  Object.keys(ligados).forEach(function (k) {
+    if (!proprios[k]) ligados[k].forEach(function (p) { por(idx, k, p); });
   });
   Object.keys(repetidos).forEach(function (k) { delete idx[k]; });
   return { idx: idx, repetidos: Object.keys(repetidos).map(function (k) { return repetidos[k]; }) };
@@ -1223,7 +1291,7 @@ function cePagoNaLinha(r, descontos) {
     var q = ceNumero(r.quantidade), u = ceNumero(r.unitario);
     return q !== null && u !== null ? q * u : null;
   }
-  var fila = (descontos || {})[ceChaveLinha(r)];
+  var fila = (descontos || {})[ceChaveLinha(r._original || r)];
   return fila && fila.length ? total - fila.shift() : total;
 }
 
@@ -1273,20 +1341,21 @@ function ceEconomia(registros, padroes, op) {
 }
 
 /** Produtos comprados (e os que só estão na tabela), com o valor padrão de cada um. */
-function ceListaPadroes(registros, lista, semUnidade) {
-  var tab = ceIndicePadroes(lista, semUnidade), vistos = {};
+function ceListaPadroes(registros, lista, semUnidade, nomes) {
+  var tab = ceIndicePadroes(lista, semUnidade, nomes), vistos = {};
   var out = ceAgruparProdutos(registros).map(function (g) {
     var k = ceChaveProduto(g.nome, g.unidade, semUnidade), p = tab.idx[k] || {}, ult = g.compras.filter(function (c) { return c.unitario > 0; })[0];
     vistos[k] = 1;
-    return { produto: g.nome, unidade: g.unidade, padrao: p.padrao || null, venda: p.venda || null, ultimo: ult ? ult.unitario : null, data: g.compras[0].data };
+    return { produto: g.nome, unidade: g.unidade, outros: g.outros, padrao: p.padrao || null, venda: p.venda || null, ultimo: ult ? ult.unitario : null, data: g.compras[0].data };
   });
   out.sort(function (a, b) { return a.data < b.data ? 1 : a.data > b.data ? -1 : 0; });
   var soTabela = [];
   lista.forEach(function (p) {
-    var k = ceChaveProduto(p.produto, p.unidade, semUnidade);
-    if (vistos[k] || !tab.idx[k]) return;
+    var n = nomes ? ceNomePrincipal({ descricao: p.produto, unidade: p.unidade }, nomes) : { descricao: p.produto, unidade: p.unidade };
+    var k = ceChaveProduto(n.descricao, n.unidade, semUnidade), v = tab.idx[k];
+    if (vistos[k] || !v) return;
     vistos[k] = 1;
-    soTabela.push({ produto: p.produto, unidade: p.unidade, padrao: p.padrao, venda: p.venda, ultimo: null, data: null });
+    soTabela.push({ produto: n.descricao, unidade: n.unidade, outros: [], padrao: v.padrao, venda: v.venda, ultimo: null, data: null });
   });
   return { itens: out.concat(soTabela), semCompra: soTabela.length, repetidos: tab.repetidos };
 }
@@ -1337,6 +1406,111 @@ function ceResumir(registros, mes, granularidade) {
   };
 }
 
+// ---------------------------------------------------------------- nomes diferentes do mesmo produto
+
+var CE_UNIDADES_IGUAIS = { caixa: "cx", caixas: "cx", cxa: "cx", und: "un", unid: "un", unidade: "un", unidades: "un", pacote: "pct", pacotes: "pct", frasco: "fr", frascos: "fr", ampola: "amp", ampolas: "amp", comprimido: "cp", comprimidos: "cp", comp: "cp", cpr: "cp" };
+var CE_MEDIDAS = ["mg", "g", "mcg", "ug", "ml", "l", "kg", "ui", "cm", "mm", "m", "un", "cp", "caps", "cps", "amp", "fr"];
+var CE_TAMANHOS = ["pp", "p", "m", "g", "gg", "xg", "xgg", "eg", "egg", "rn"];
+var CE_NEGACOES = ["nao", "sem", "livre", "isento", "isenta"];
+var CE_PALAVRAS_IGUAIS = { comp: "cp", cpr: "cp", comprimido: "cp", comprimidos: "cp", cap: "caps", capsula: "caps", capsulas: "caps" };
+
+function ceUnidadeIgual(a, b) {
+  var n = function (u) { var x = ceNormalizar(u); return CE_UNIDADES_IGUAIS[x] || x; };
+  return n(a) === n(b);
+}
+
+/** Lê as ligações que a pessoa fez. "igual": o nome é outro jeito de escrever o principal. "diferente": não sugerir de novo. */
+function ceMapaNomes(lista, semUnidade) {
+  var m = { sem: !!semUnidade, de: {}, diferentes: {} };
+  lista.forEach(function (l) {
+    var a = ceChaveProduto(l.nome, l.unidade, semUnidade), b = ceChaveProduto(l.principal, l.unidadePrincipal, semUnidade);
+    if (!ceNormalizar(l.nome) || !ceNormalizar(l.principal) || a === b) return;
+    if (l.tipo === "igual") m.de[a] = { k: b, descricao: String(l.principal), unidade: String(l.unidadePrincipal || "") };
+    else if (l.tipo === "diferente") m.diferentes[[a, b].sort().join("||")] = 1;
+  });
+  return m;
+}
+
+/** Segue as ligações até o nome principal (A → B → C). */
+function ceRaiz(nomes, k) {
+  for (var n = 0; nomes.de[k] && n < 50; n++) k = nomes.de[k].k;
+  return k;
+}
+
+/** {descricao, unidade} do nome principal de um item; sem ligação, os do próprio item. */
+function ceNomePrincipal(item, nomes) {
+  var k = ceChaveProduto(item.descricao, item.unidade, nomes.sem), fim = null;
+  for (var n = 0; nomes.de[k] && n < 50; n++) { fim = nomes.de[k]; k = fim.k; }
+  return fim ? { descricao: fim.descricao, unidade: nomes.sem ? item.unidade : fim.unidade } : { descricao: item.descricao, unidade: item.unidade };
+}
+
+/** Para as contas do app: cada compra passa a usar o nome principal. A linha como está na planilha fica em "_original". */
+function ceAplicarNomes(registros, nomes) {
+  return registros.map(function (r) {
+    if (!nomes.de[ceChaveProduto(r.descricao, r.unidade, nomes.sem)]) return r;
+    return Object.assign({}, r, ceNomePrincipal(r, nomes), { _original: r });
+  });
+}
+
+function cePedacos_(texto) {
+  return ceNormalizar(texto).replace(/(\d)([a-z])/g, "$1 $2").replace(/([a-z])(\d)/g, "$1 $2").split(" ")
+    .filter(function (x) { return x && ["de", "da", "do", "tam", "tamanho"].indexOf(x) < 0; })
+    .map(function (x, i, t) {
+      // "c/ 100", "s/ talco"; mas "vitamina C" no fim é o nome.
+      if ((x === "c" || x === "s") && i > 0 && i < t.length - 1) return x === "c" ? "com" : "sem";
+      return CE_PALAVRAS_IGUAIS[x] || x;
+    });
+}
+
+/** O que não pode ser diferente entre dois nomes parecidos: números com medida, tamanhos, negações e letras soltas (vitamina C / D). */
+function ceAssinatura_(texto) {
+  var t = cePedacos_(texto), numeros = [], outros = [];
+  t.forEach(function (x, i) {
+    if (/^\d+$/.test(x)) numeros.push(Number(x) + (CE_MEDIDAS.indexOf(t[i + 1]) >= 0 ? t[i + 1] : ""));
+    else if (/^\d+$/.test(t[i - 1] || "") && CE_MEDIDAS.indexOf(x) >= 0) return;
+    else if (CE_TAMANHOS.indexOf(x) >= 0 || CE_NEGACOES.indexOf(x) >= 0 || (x.length === 1 && ["e", "o", "x"].indexOf(x) < 0)) outros.push(x);
+  });
+  return numeros.sort().join(",") + "|" + outros.sort().join(",");
+}
+
+/** De 0 a 1: quanto dois nomes podem ser o mesmo produto. Zero se algum número, tamanho ou negação muda. */
+function ceParecidos(a, b) {
+  if (ceAssinatura_(a) !== ceAssinatura_(b)) return 0;
+  var ta = cePedacos_(a), tb = cePedacos_(b);
+  if (!ta.length || ta[0] !== tb[0]) return 0;
+  var palavras = function (t) { return t.filter(function (x) { return x.length >= 4; }); };
+  var curto = palavras(ta.length <= tb.length ? ta : tb), longo = palavras(ta.length <= tb.length ? tb : ta);
+  if (!curto.every(function (x) { return longo.some(function (y) { return y.indexOf(x) === 0 || x.indexOf(y) === 0; }); })) return 0;
+  var tri = function (t) {
+    var s = " " + t.join(" ") + " ", o = {}, n = 0;
+    for (var i = 0; i < s.length - 2; i++, n++) o[s.slice(i, i + 3)] = (o[s.slice(i, i + 3)] || 0) + 1;
+    return { o: o, n: n };
+  };
+  var x = tri(ta), y = tri(tb), comum = 0;
+  Object.keys(x.o).forEach(function (g) { comum += Math.min(x.o[g], y.o[g] || 0); });
+  return (2 * comum) / (x.n + y.n);
+}
+
+/** Pares que talvez sejam o mesmo produto. É só sugestão: quem decide é a pessoa. */
+function ceSugerirIguais(registros, nomes) {
+  var baldes = {}, pares = [];
+  ceAgruparProdutos(registros).forEach(function (g) {
+    var k = ceNormalizar(g.unidade), b = cePedacos_(g.nome)[0] + "|" + (CE_UNIDADES_IGUAIS[k] || k) + "|" + ceAssinatura_(g.nome);
+    (baldes[b] = baldes[b] || []).push(g);
+  });
+  var lado = function (g) { return { produto: g.nome, unidade: g.unidade, vezes: g.compras.length, ultimo: g.compras[0].unitario }; };
+  Object.keys(baldes).forEach(function (b) {
+    var l = baldes[b];
+    for (var i = 0; i < l.length; i++) for (var j = i + 1; j < l.length; j++) {
+      var s = ceParecidos(l[i].nome, l[j].nome);
+      var par = [ceChaveProduto(l[i].nome, l[i].unidade, nomes.sem), ceChaveProduto(l[j].nome, l[j].unidade, nomes.sem)].sort().join("||");
+      if (s >= 0.72 && !nomes.diferentes[par]) pares.push({ s: s, a: lado(l[i]), b: lado(l[j]) });
+    }
+  });
+  pares.sort(function (x, y) { return y.s - x.s; });
+  return { total: pares.length, itens: pares.slice(0, 10) };
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     ceNormalizar: ceNormalizar, ceNumero: ceNumero, ceData: ceData, ceDataBR: ceDataBR, ceMoeda: ceMoeda,
@@ -1352,6 +1526,8 @@ if (typeof module !== "undefined") {
     ceHoraDeRepor: ceHoraDeRepor, ceValidadesProximas: ceValidadesProximas,
     ceTrocarValor: ceTrocarValor, ceTotalCheio: ceTotalCheio, ceChavesDaNota: ceChavesDaNota, ceIndicePadroes: ceIndicePadroes,
     ceComparar: ceComparar, ceEconomia: ceEconomia, ceListaPadroes: ceListaPadroes, ceChaveLinha: ceChaveLinha, ceChaveProduto: ceChaveProduto,
+    ceRatearDesconto: ceRatearDesconto, ceTirarRateio: ceTirarRateio, ceParecidos: ceParecidos, ceMapaNomes: ceMapaNomes, ceNomePrincipal: ceNomePrincipal,
+    ceAplicarNomes: ceAplicarNomes, ceSugerirIguais: ceSugerirIguais, ceUnidadeIgual: ceUnidadeIgual,
   };
 }
 
@@ -1373,12 +1549,15 @@ var CE_ABA_IMPORTADOS = "CE_Importados";
 var CE_COL_PEND = ["id", "lote", "arquivoId", "arquivo", "hash", "doc", "indice", "valores", "problemas", "cor", "duplicata", "aprovada", "forcada", "criado"];
 var CE_COL_REG = ["lote", "quando", "usuario", "aba", "linha", "gravado", "chaves", "hash", "arquivo", "desfeito", "desconto"];
 var CE_COL_IMP = ["origem", "id", "quando", "resultado"];
+/** Nomes diferentes do mesmo produto (só para as contas do app; a aba de compras não muda). */
+var CE_ABA_NOMES = "CE_Nomes";
+var CE_COL_NOMES = ["tipo", "nome", "unidade", "principal", "unidadePrincipal", "quando"];
 /** Aba visível, da pessoa: ela pode editar ali mesmo ou pelo app. */
 var CE_ABA_PADROES = "Valores padrão";
 var CE_COL_PADROES = ["Produto", "Unidade", "Valor padrão", "Preço de venda"];
 var CE_CAMPOS_NOTA = ["data", "fornecedor", "cnpj", "numero", "chave", "total_nota"];
 /** Versão deste código. A mais nova fica no arquivo apps-script/VERSAO do repositório público do projeto. */
-var CE_VERSAO = "2026.12.4";
+var CE_VERSAO = "2026.12.5";
 var CE_URL_VERSAO = "https://raw.githubusercontent.com/gabrielfernandobc-sys/Ella-Home-care/main/apps-script/VERSAO";
 var CE_LINHAS_INDICE = 5000;
 
@@ -1680,10 +1859,10 @@ function ceIndice_(cfg) {
   var vazio = { chaves: {}, precos: {}, fornecedores: {}, categorias: {} };
   if (!sh) return vazio;
   var cache = CacheService.getUserCache();
-  var chave = "ce_idx3_" + (cache ? cache.get("ce_idx_versao") || "0" : "0") + "_" + cePlanilha_().getId().slice(0, 20) + "_" + cfg.aba.slice(0, 40) + "_" + sh.getLastRow() + "_" + sh.getLastColumn();
+  var chave = "ce_idx4_" + (cache ? cache.get("ce_idx_versao") || "0" : "0") + "_" + cePlanilha_().getId().slice(0, 20) + "_" + cfg.aba.slice(0, 40) + "_" + sh.getLastRow() + "_" + sh.getLastColumn();
   var guardado = cache ? cache.get(chave) : null;
   if (guardado) return ceJson_(guardado, vazio);
-  var idx = ceIndiceDaPlanilha(ceRegistrosPlanilha_(cfg, CE_LINHAS_INDICE).registros);
+  var idx = ceIndiceDaPlanilha(ceRegistrosPlanilha_(cfg, CE_LINHAS_INDICE).registros, ceNomes_(cfg));
   var texto = JSON.stringify(idx);
   if (cache && texto.length < 95000) cache.put(chave, texto, 600);
   return idx;
@@ -1781,9 +1960,10 @@ function ceAcharDuplicata_(chaves, idxChaves, outras) {
 }
 
 /** Avisos de preço (só avisam; nunca mudam valor). */
-function ceAvisosPreco_(linhas, precos) {
+function ceAvisosPreco_(linhas, precos, cfg) {
+  var nomes = ceNomes_(cfg);
   return linhas.map(function (l) {
-    var m = ceAlertaPreco(precos, l.descricao, l.unitario);
+    var m = ceAlertaPreco(precos, ceNomePrincipal(l, nomes).descricao, l.unitario);
     return m ? [{ nivel: "aviso", campo: "unitario", msg: m }] : [];
   });
 }
@@ -1852,7 +2032,7 @@ function ceProcessarConteudo_(nome, partes, codigo, origem) {
   var chaves = ceChavesDaNota(linhas[0], doc.desconto, doc.valor);
   var duplicata = ceAcharDuplicata_(chaves, idx.chaves, ceChavesInternas_(pend, reg, null));
   var probs = ceValidar(linhas, doc, { hoje: ceHoje_(), granularidade: cfg.granularidade || "item", mapeados: cfg.mapeamento.filter(Boolean) });
-  var precos = ceAvisosPreco_(linhas, idx.precos);
+  var precos = ceAvisosPreco_(linhas, idx.precos, cfg);
   var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
   origem = origem || {};
   var guardados = cfg.comprovantes && partes.length && !origem.driveId ? ceGuardarComprovante_(cfg, nome, partes, linhas[0].data) : [];
@@ -1958,14 +2138,17 @@ function ceProcessar(arq) {
 // ---------------------------------------------------------------- revisão
 
 function cePendentes() {
-  var cfg = ceConfig_() || {}, padroes = null;
+  var cfg = ceConfig_() || {}, padroes = null, nomes = null;
   // Um problema na tabela de valores padrão não pode travar a revisão.
-  try { padroes = ceIndicePadroes(ceLerPadroes_(), ceSemUnidade_(cfg)).idx; } catch (e) { padroes = null; }
+  try {
+    nomes = ceNomes_(cfg);
+    padroes = ceIndicePadroes(ceLerPadroes_(), ceSemUnidade_(cfg), nomes).idx;
+  } catch (e) { padroes = null; }
   return ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND).map(function (p) {
     var info = ceJson_(p.doc, {}), v = ceJson_(p.valores, {});
     v.desconto_nota = info.desconto || null;
     var pago = v.total_item === null || v.total_item === undefined ? null : v.total_item - (info.valor === "cheio" ? v.desconto || 0 : 0);
-    var padrao = padroes && cfg.granularidade !== "nota" ? padroes[ceChaveProduto(v.descricao, v.unidade, ceSemUnidade_(cfg))] : null;
+    var padrao = padroes && cfg.granularidade !== "nota" ? padroes[ceRaiz(nomes, ceChaveProduto(v.descricao, v.unidade, ceSemUnidade_(cfg)))] : null;
     return {
       valor: info.valor === "cheio" ? "cheio" : "pago",
       previsto: padrao ? ceComparar(padrao, v.quantidade, pago) : null,
@@ -2011,7 +2194,7 @@ function ceRevalidarArquivo_(arquivoId) {
     granularidade: cfg.granularidade || "item",
     mapeados: cfg.mapeamento.filter(Boolean),
   });
-  var precos = ceAvisosPreco_(vals, idx.precos);
+  var precos = ceAvisosPreco_(vals, idx.precos, cfg);
   var c0 = CE_COL_PEND.indexOf("doc") + 1;
   linhas.forEach(function (p, i) {
     // As notas informativas ("ajustado pelo que você ensinou") continuam aparecendo depois de uma correção.
@@ -2089,12 +2272,17 @@ function ceEditarDesconto_(alvo, campo, valor, todas) {
   var texto = String(valor === null || valor === undefined ? "" : valor).trim(), n = texto ? ceNumero(texto) : 0;
   if (n === null || n < 0) throw new Error("Desconto: “" + texto + "” não é um valor. Digite em reais, como 12,50. O anterior foi mantido.");
   var modo = info.valor === "cheio" ? "cheio" : "pago", antes = info.desconto || 0, depois = n;
+  // Mudou um desconto: a divisão calculada antes não vale mais (o botão de dividir volta a aparecer).
+  vals = ceTirarRateio(vals, modo);
   if (!porNota && (campo === "desconto" || linhas.length === 1)) {
     linhas.forEach(function (p, i) {
       if (p.id !== alvo.id) return;
       var cheio = vals[i].total_item === null || vals[i].total_item === undefined ? null : vals[i].total_item + (modo === "pago" ? vals[i].desconto || 0 : 0);
       if (cheio !== null && n > cheio) throw new Error("O desconto (" + ceMoeda(n) + ") é maior que o valor do item (" + ceMoeda(cheio) + "). O anterior foi mantido.");
       vals[i] = ceTrocarValor(vals[i], modo, modo, texto ? n : null);
+      // Digitado pela pessoa (até zero): dividir o desconto da nota não mexe neste item.
+      if (texto) vals[i]._desconto_fixo = true;
+      else delete vals[i]._desconto_fixo;
     });
     if (campo === "desconto") depois = Math.max(antes, ceArred(vals.reduce(function (a, v) { return a + (v.desconto || 0); }, 0)));
   }
@@ -2110,6 +2298,27 @@ function ceEditarDesconto_(alvo, campo, valor, todas) {
   ceGravarNota_(linhas, vals, info);
   ceRevalidarArquivo_(alvo.arquivoId);
   return cePendentes();
+}
+
+/** Botão "Dividir o desconto entre os itens" (e o de desfazer). Só na revisão e só a pedido da pessoa. */
+function ceDividirDesconto(arquivoId, dividir) {
+  return ceComTrava_(function () {
+    if ((ceConfig_().granularidade || "item") === "nota") throw new Error("Na sua planilha cada linha é uma nota inteira: não há itens para dividir.");
+    var linhas = ceLerTabela_(CE_ABA_PENDENTES, CE_COL_PEND).filter(function (p) { return p.arquivoId === arquivoId; });
+    if (!linhas.length) throw new Error("Esta nota não está mais na revisão.");
+    var info = ceJson_(linhas[0].doc, {}), vals = linhas.map(function (p) { return ceJson_(p.valores, {}); });
+    if (dividir) {
+      var parcial = ceLerTabela_(CE_ABA_REGISTRO, CE_COL_REG).some(function (r) { return !r.desfeito && r.hash === linhas[0].hash; });
+      if (parcial) throw new Error("Parte desta nota já foi lançada, então a divisão ficaria errada. Preencha o desconto em cada item.");
+      vals = ceRatearDesconto(vals, info);
+    } else vals = ceTirarRateio(vals, info.valor);
+    ceGravarNota_(linhas, vals, info);
+    ceRevalidarArquivo_(arquivoId);
+    // O valor do item mudou: a conferência feita antes não vale para o número novo.
+    var sh = ceAbaInterna_(CE_ABA_PENDENTES, CE_COL_PEND);
+    linhas.forEach(function (p) { if (p.aprovada === true) sh.getRange(p._linha, CE_COL_PEND.indexOf("aprovada") + 1).setValue(false); });
+    return cePendentes();
+  });
 }
 
 /** Escolha da pessoa, nota por nota: lançar o valor "pago" (com desconto) ou "cheio" (sem desconto). */
@@ -2470,12 +2679,12 @@ function ceProdutos(busca) {
   var tem = function (c) { return cfg.mapeamento.indexOf(c) >= 0; };
   var res = { porItem: cfg.granularidade !== "nota" && tem("descricao") && tem("data"), temPreco: tem("unitario"), temValidade: tem("validade") };
   if (!res.porItem) return res;
-  var registros = ceRegistrosPlanilha_(cfg).registros, hoje = ceHoje_();
+  var lidos = ceRegistrosPlanilha_(cfg).registros, registros = ceAplicarNomes(lidos, ceNomes_(cfg)), hoje = ceHoje_();
   if (String(busca || "").trim()) {
     res.busca = ceConsultarProdutos(registros, busca, hoje);
   } else {
     res.repor = ceHoraDeRepor(registros, hoje);
-    res.validades = res.temValidade ? ceValidadesProximas(registros, hoje, 90) : [];
+    res.validades = res.temValidade ? ceValidadesProximas(lidos, hoje, 90) : [];
   }
   return res;
 }
@@ -2537,9 +2746,14 @@ function ceConfigPorItem_() {
   return cfg;
 }
 
+function ceListarPadroes_(cfg, tabela) {
+  var nomes = ceNomes_(cfg);
+  return ceListaPadroes(ceAplicarNomes(ceRegistrosPlanilha_(cfg).registros, nomes), tabela, ceSemUnidade_(cfg), nomes);
+}
+
 function ceValoresPadrao() {
   var cfg = ceConfigPorItem_();
-  return ceListaPadroes(ceRegistrosPlanilha_(cfg).registros, ceLerPadroes_(), ceSemUnidade_(cfg));
+  return ceListarPadroes_(cfg, ceLerPadroes_());
 }
 
 /**
@@ -2556,11 +2770,17 @@ function ceSalvarPadrao(novo) {
       return t ? n : null;
     };
     var p = { produto: produto, unidade: String(novo.unidade || "").trim(), padrao: ler(novo.padrao, "Valor padrão"), venda: ler(novo.venda, "Preço de venda") };
-    var sem = ceSemUnidade_(cfg), k = ceChaveProduto(p.produto, p.unidade, sem);
-    var iguais = ceLerPadroes_().filter(function (x) { return ceChaveProduto(x.produto, x.unidade, sem) === k; });
+    // Nome ligado a outro: o valor é do nome principal.
+    var sem = ceSemUnidade_(cfg), nomes = ceNomes_(cfg), dono = ceNomePrincipal({ descricao: p.produto, unidade: p.unidade }, nomes);
+    p.produto = produto = String(dono.descricao);
+    p.unidade = String(dono.unidade || "");
+    var k = ceChaveProduto(p.produto, p.unidade, sem), tabela = ceLerPadroes_();
+    var iguais = tabela.filter(function (x) { return ceChaveProduto(x.produto, x.unidade, sem) === k; });
     if (iguais.length > 1) throw new Error("“" + produto + "” está mais de uma vez na aba “" + CE_ABA_PADROES + "”. Deixe só uma linha dele e tente de novo.");
     if (!iguais.length) {
-      if (p.padrao || p.venda) ceAcrescentarPadroes_(ceAbaPadroes_(), [p]);
+      // Sem valor, a linha só é criada para deixar de valer a de um nome ligado.
+      var deLigado = tabela.some(function (x) { return ceRaiz(nomes, ceChaveProduto(x.produto, x.unidade, sem)) === k; });
+      if (p.padrao || p.venda || deLigado) ceAcrescentarPadroes_(ceAbaPadroes_(), [p]);
       return p;
     }
     var sh = ceAbaPadroes_(), cols = ceColunasPadroes_(sh);
@@ -2576,9 +2796,9 @@ function ceSalvarPadrao(novo) {
 /** Para começar rápido: quem ainda não está na tabela entra com o último preço pago. Não muda quem já está. */
 function ceCompletarPadroes() {
   return ceComTrava_(function () {
-    var cfg = ceConfigPorItem_(), sem = ceSemUnidade_(cfg), tabela = ceLerPadroes_(), tem = {};
-    tabela.forEach(function (p) { tem[ceChaveProduto(p.produto, p.unidade, sem)] = 1; });
-    var novos = ceListaPadroes(ceRegistrosPlanilha_(cfg).registros, tabela, sem).itens
+    var cfg = ceConfigPorItem_(), sem = ceSemUnidade_(cfg), nomes = ceNomes_(cfg), tabela = ceLerPadroes_(), tem = {};
+    tabela.forEach(function (p) { tem[ceRaiz(nomes, ceChaveProduto(p.produto, p.unidade, sem))] = 1; });
+    var novos = ceListarPadroes_(cfg, tabela).itens
       .filter(function (p) { return p.ultimo > 0 && !tem[ceChaveProduto(p.produto, p.unidade, sem)]; })
       .map(function (p) { return { produto: p.produto, unidade: p.unidade, padrao: p.ultimo, venda: null }; });
     if (novos.length) ceAcrescentarPadroes_(ceAbaPadroes_(), novos);
@@ -2604,13 +2824,90 @@ function ceEconomiaDoMes(mes) {
   var hoje = ceHoje_(), lista = ceLerPadroes_();
   if (!lista.length) return { porItem: true, vazia: true };
   if (!/^\d{4}-\d{2}$/.test(String(mes || ""))) mes = hoje.slice(0, 7);
-  var tab = ceIndicePadroes(lista, ceSemUnidade_(cfg));
-  var r = ceEconomia(ceRegistrosPlanilha_(cfg).registros, tab.idx, { mes: mes, hoje: hoje, semUnidade: ceSemUnidade_(cfg), descontos: ceDescontosLancados_(cfg) });
+  var nomes = ceNomes_(cfg), tab = ceIndicePadroes(lista, ceSemUnidade_(cfg), nomes);
+  var r = ceEconomia(ceAplicarNomes(ceRegistrosPlanilha_(cfg).registros, nomes), tab.idx, { mes: mes, hoje: hoje, semUnidade: ceSemUnidade_(cfg), descontos: ceDescontosLancados_(cfg) });
   r.porItem = true;
   r.repetidos = tab.repetidos;
   r.temPadrao = lista.some(function (p) { return p.padrao; });
   r.temVenda = lista.some(function (p) { return p.venda; });
   return r;
+}
+
+// ---------------------------------------------------------------- nomes diferentes do mesmo produto
+
+/** Ligações feitas pela pessoa. Sem a aba (ninguém ligou nada), não cria: só devolve vazio. */
+function ceNomes_(cfg) {
+  var tem = cePlanilha_().getSheetByName(CE_ABA_NOMES);
+  return ceMapaNomes(tem ? ceLerTabela_(CE_ABA_NOMES, CE_COL_NOMES) : [], ceSemUnidade_(cfg || {}));
+}
+
+/** Sugestões, o que já está junto e a lista de produtos para juntar à mão. */
+function ceNomesIguais() {
+  var cfg = ceConfigPorItem_(), nomes = ceNomes_(cfg), registros = ceAplicarNomes(ceRegistrosPlanilha_(cfg).registros, nomes);
+  var juntos = !cePlanilha_().getSheetByName(CE_ABA_NOMES) ? [] : ceLerTabela_(CE_ABA_NOMES, CE_COL_NOMES)
+    .filter(function (l) { return l.tipo === "igual"; })
+    .map(function (l) {
+      var p = ceNomePrincipal({ descricao: l.nome, unidade: l.unidade }, nomes);
+      return { produto: String(l.nome), unidade: String(l.unidade), principal: String(p.descricao), unidadePrincipal: String(p.unidade || "") };
+    });
+  var produtos = ceAgruparProdutos(registros).map(function (g) { return { produto: g.nome, unidade: g.unidade }; });
+  produtos.sort(function (a, b) { return ceNormalizar(a.produto) < ceNormalizar(b.produto) ? -1 : 1; });
+  return { sugestoes: ceSugerirIguais(registros, nomes), juntos: juntos, produtos: produtos };
+}
+
+/** Os dois lados precisam existir nas compras: assim um nome digitado errado não vira ligação perdida. */
+function ceParDeProdutos_(cfg, a, b) {
+  var sem = ceSemUnidade_(cfg), nomes = ceNomes_(cfg), existe = {};
+  ceAgruparProdutos(ceAplicarNomes(ceRegistrosPlanilha_(cfg).registros, nomes)).forEach(function (g) { existe[ceChaveProduto(g.nome, g.unidade, sem)] = g; });
+  var par = [a, b].map(function (x) {
+    var p = ceNomePrincipal({ descricao: String((x && x.produto) || "").trim(), unidade: String((x && x.unidade) || "").trim() }, nomes);
+    var g = existe[ceChaveProduto(p.descricao, p.unidade, sem)];
+    if (!g) throw new Error("Não achei “" + p.descricao + "” nas suas compras. Escolha um nome da lista.");
+    return { produto: g.nome, unidade: g.unidade, k: ceChaveProduto(g.nome, g.unidade, sem) };
+  });
+  if (par[0].k === par[1].k) throw new Error("Esses dois já são o mesmo produto para o app.");
+  return par;
+}
+
+/**
+ * "nome" passa a contar como "principal" nas contas do app. Nada muda na aba de compras.
+ * Unidades diferentes não se juntam. Se um número ou tamanho é diferente, a pessoa confirma antes.
+ */
+function ceJuntarProdutos(nome, principal, confirmado) {
+  return ceComTrava_(function () {
+    var cfg = ceConfigPorItem_(), par = ceParDeProdutos_(cfg, nome, principal);
+    if (!ceSemUnidade_(cfg) && !ceUnidadeIgual(par[0].unidade, par[1].unidade)) {
+      throw new Error("As unidades são diferentes (" + (par[0].unidade || "sem unidade") + " e " + (par[1].unidade || "sem unidade") + "). Juntar misturaria os preços.");
+    }
+    if (!confirmado && ceAssinatura_(par[0].produto) !== ceAssinatura_(par[1].produto)) {
+      return { confirmar: "Há número, medida ou tamanho diferente entre “" + par[0].produto + "” e “" + par[1].produto + "”. São mesmo o mesmo produto?" };
+    }
+    ceAcrescentarInterna_(ceAbaInterna_(CE_ABA_NOMES, CE_COL_NOMES), [["igual", par[0].produto, par[0].unidade, par[1].produto, par[1].unidade, new Date()]]);
+    ceEsquecerIndice_();
+    return ceNomesIguais();
+  });
+}
+
+/** "São diferentes": só guarda para não sugerir de novo. */
+function ceProdutosDiferentes(a, b) {
+  return ceComTrava_(function () {
+    var par = ceParDeProdutos_(ceConfigPorItem_(), a, b);
+    ceAcrescentarInterna_(ceAbaInterna_(CE_ABA_NOMES, CE_COL_NOMES), [["diferente", par[0].produto, par[0].unidade, par[1].produto, par[1].unidade, new Date()]]);
+    return ceNomesIguais();
+  });
+}
+
+/** Desfaz a ligação de um nome (só apaga a linha da aba interna do app). */
+function ceSepararProduto(nome) {
+  return ceComTrava_(function () {
+    var cfg = ceConfigPorItem_(), sem = ceSemUnidade_(cfg), k = ceChaveProduto(nome.produto, nome.unidade, sem), sh = ceAbaInterna_(CE_ABA_NOMES, CE_COL_NOMES);
+    ceLerTabela_(CE_ABA_NOMES, CE_COL_NOMES)
+      .filter(function (l) { return l.tipo === "igual" && ceChaveProduto(l.nome, l.unidade, sem) === k; })
+      .reverse()
+      .forEach(function (l) { sh.deleteRow(l._linha); });
+    ceEsquecerIndice_();
+    return ceNomesIguais();
+  });
 }
 
 // ---------------------------------------------------------------- automático: Gmail e pasta do Drive

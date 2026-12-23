@@ -92,6 +92,9 @@ Esqueceu o link? Na planilha, menu **Compras Express → Link para abrir no celu
    esperam conferência.
    - **Nota com desconto:** o app mostra os dois totais e você escolhe **Valor pago** (com o desconto) ou **Valor cheio**
      (sem o desconto). Se o desconto não foi lido, abra **Dados da nota** e preencha **Desconto da nota**.
+   - **Desconto só no total:** toque em **Dividir o desconto entre os itens**. O app calcula a parte de cada item conforme o
+     valor dele e deixa os itens em amarelo, porque esse número não está escrito na nota. Dá para desfazer. Se você já
+     digitou o desconto de um item, ele não muda: o app divide só o que falta.
 4. Marque as caixinhas, ou toque em **✓ Conferi esta nota toda**, e depois em **Lançar na planilha**.
 
 **Menos amarelo com o tempo:** quando o CNPJ da nota já aparece na sua planilha, o fornecedor fica com o mesmo nome que
@@ -114,6 +117,9 @@ também quando você corrige o CNPJ ou o número à mão.
   - O nome e a unidade precisam ser iguais aos da planilha. O app diz quantos itens ficaram fora da conta.
   - A **previsão dos próximos 30 dias** é uma estimativa: usa o ritmo dos últimos 90 dias e o último preço pago. O lucro não
     desconta impostos, frete nem outras despesas.
+- **📦 Produtos → Mesmo produto, nomes diferentes:** o app mostra nomes parecidos e você diz se são o mesmo produto e qual
+  nome usar. O histórico de preço, o aviso de preço, os valores padrão, a economia e o lucro passam a contar os dois
+  juntos. A aba de compras não muda, unidades diferentes (caixa e unidade) nunca se juntam, e dá para **Separar** depois.
 - **Descontos na planilha (opcional):** se ela tiver as colunas **Desconto** e **Valor cheio**, o app preenche as duas
   (escolha em **Ajustes → Mudar colunas ou aba**). Para começar sempre pelo valor cheio, ligue em
   **Ajustes → Notas com desconto**.
@@ -152,7 +158,7 @@ Quando você corrige o nome de um produto ou fornecedor, o app aprende e corrige
 
 ## Privacidade
 
-- Tudo fica na **sua conta Google**: a planilha, as abas ocultas do app (`CE_Pendentes`, `CE_Registro`, `CE_DePara`,
+- Tudo fica na **sua conta Google**: a planilha, as abas ocultas do app (`CE_Pendentes`, `CE_Registro`, `CE_DePara`, `CE_Nomes`,
   `CE_Importados`) e o documento temporário de leitura, que é apagado logo depois.
 - A foto fica guardada **só no seu celular** enquanto a nota está na revisão, e é apagada depois.
 - Os **comprovantes** (se você ligar) são cópias da nota inteira. Se ela tiver nome de paciente, a cópia também terá.
@@ -178,7 +184,8 @@ Comece sempre por **⚙️ Ajustes → Testar tudo**: ele aponta o que falta.
   usa o texto normalmente.
 - **Pede para fazer login no celular** → abra o link com a **mesma conta Google** dona da planilha.
 - **"O desconto não veio separado por item"** → a nota só mostra o desconto no total, e o app não divide por conta própria.
-  Escolha **Valor cheio** ou preencha o desconto em cada item.
+  Toque em **Dividir o desconto entre os itens**, escolha **Valor cheio** ou preencha o desconto em cada item.
+- **"Os itens menos o desconto dão…"** ao dividir → algum item foi lido errado ou está faltando. Corrija os itens e tente de novo.
 - **"Não deu para lançar. A planilha ficou como estava"** → o Google recusou algum valor. O motivo mais comum é uma coluna
   com **lista de opções** (ex.: Categoria) que não tem aquele valor. Corrija o campo na revisão e tente de novo.
 - **"Lançar" demora** → o Google leva alguns segundos. Não feche a tela até aparecer a mensagem verde.
