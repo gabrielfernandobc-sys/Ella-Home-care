@@ -48,10 +48,12 @@ do script); toda mudança na revisão passa por `ceComTrava_` (com `flush` antes
 Abas internas só recebem linhas por `ceAcrescentarInterna_` (texto nunca vira fórmula). Se o lançamento falhar no meio, só
 saem as linhas recém-criadas que conferem com o gravado. Comprovantes: opcionais e guardados antes de a nota entrar na
 revisão. "Produtos" só lê a planilha e nunca mistura unidades. Desconto: a pessoa escolhe por nota "pago" ou "cheio" (`info.valor`,
-`ceTrocarValor`); desconto só no total nunca é rateado sozinho, e o lido por OCR só vale se fechar a conta. As chaves de
+`ceTrocarValor`); desconto só no total nunca é rateado sozinho (só no botão, com
+a conta da nota fechando; fica em `_rateado`, amarelo e com desfazer: `ceRatearDesconto`), e o lido por OCR só vale se fechar a conta. As chaves de
 duplicata usam os dois totais (`ceChavesDaNota`). Aba visível "Valores padrão": é da pessoa; o app só acrescenta linhas e só muda
 as duas células de valor do produto que ela editou no app (nunca fórmula). Economia/lucro usam sempre o valor pago e dizem
-o que ficou fora da conta; previsão é sempre mostrada como estimativa. Versão em `CE_VERSAO` = `apps-script/VERSAO`. Relatório de erro passa por `ceRedigir` (sem dados de notas).
+o que ficou fora da conta; previsão é sempre mostrada como estimativa. Nomes do mesmo
+produto (`CE_Nomes`): só a pessoa liga, vale só nas contas (`ceAplicarNomes`), nunca muda a planilha nem junta unidades. Versão em `CE_VERSAO` = `apps-script/VERSAO`. Relatório de erro passa por `ceRedigir` (sem dados de notas).
 
 ## Stack
 

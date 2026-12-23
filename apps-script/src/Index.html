@@ -211,8 +211,14 @@
           <button class="botao sec" id="vp-abrir" onclick="abrirPadroes()">Definir valores padrão</button>
           <div id="vp-lista"></div>
         </div>
+        <div class="cartao" id="nm-cartao">
+          <h2>Mesmo produto, nomes diferentes</h2>
+          <p class="suave">Cada fornecedor escreve de um jeito. Junte os nomes para o histórico de preço, a economia e o lucro contarem tudo como um produto só.</p>
+          <button class="botao sec" id="nm-abrir" onclick="abrirNomes()">Procurar nomes parecidos</button>
+          <div id="nm-lista"></div>
+        </div>
         <div id="pr-lembretes"></div>
-        <p class="suave">Suas compras são só lidas. Os valores padrão ficam na aba “Valores padrão” da planilha.</p>
+        <p class="suave">Suas compras são só lidas: juntar nomes não muda nada na aba de compras. Os valores padrão ficam na aba “Valores padrão” da planilha.</p>
       </section>
 
       <section id="tela-resumo" class="oculto">
@@ -873,6 +879,18 @@
         return "<p style='margin-top:10px'>Esta nota tem desconto de <b>" + moeda(d) + "</b>. Lançar:</p><div class='escolha' role='group' aria-label='Valor a lançar'>" +
           bt("pago", "Valor pago", t == null ? null : cheio ? t - d : t) + bt("cheio", "Valor cheio", t == null ? null : cheio ? t : t + d) + "</div>";
       }
+      // Desconto que só aparece no total: o app divide se a pessoa pedir, e dá para desfazer.
+      function divisaoDoDesconto(ls) {
+        var l0 = ls[0], id = l0.arquivoId;
+        if (estado.config.granularidade === "nota") return "";
+        if (ls.some(function (l) { return l.valores._rateado; })) {
+          return "<p class='suave' style='margin-top:8px'>O desconto foi dividido pelo app, conforme o valor de cada item. Confira os itens.</p><button class='pequeno' onclick=\"dividirDesconto('" + id + "',false)\">Desfazer a divisão</button>";
+        }
+        var resto = (l0.valores.desconto_nota || 0) - ls.reduce(function (a, l) { return a + (l.valores.desconto || 0); }, 0);
+        if (l0.valor === "cheio" || ls.length < 2 || resto < 0.01) return "";
+        return "<button class='botao sec' onclick=\"dividirDesconto('" + id + "',true)\">Dividir o desconto entre os itens</button><p class='suave'>O app calcula a parte de cada item (" + moeda(resto) + " no total), conforme o valor dele. Esse número não está escrito na nota.</p>";
+      }
+      function dividirDesconto(id, dividir) { mudar("ceDividirDesconto", id, dividir); }
       function escolherValor(id, modo) {
         if (pendentes.some(function (l) { return l.arquivoId === id && l.valor === modo; }) && !salvando) return;
         mudar("ceEscolherValor", id, modo);
@@ -922,7 +940,7 @@
         var html = "<div class='cartao'><div class='nota-topo'><h2>" + esc(v.fornecedor || "Fornecedor não lido") + "</h2><span class='valor'>" + (v.total_nota != null ? moeda(v.total_nota) : "") + "</span></div>" +
           "<p class='suave' style='overflow-wrap:anywhere'>" + esc([linha2, l0.arquivo].filter(Boolean).join(" · ")) + "</p>";
         if (l0.duplicata) html += "<div class='msg erro'>⚠️ " + esc(l0.duplicata) + "</div>";
-        html += escolhaDoValor(ls);
+        html += escolhaDoValor(ls) + divisaoDoDesconto(ls);
         if (fotosAqui[id]) html += "<button class='pequeno' onclick=\"" + (fotoAberta === id ? "fecharFoto()" : "verFoto('" + id + "')") + "\">" + (fotoAberta === id ? "Fechar a foto" : "👁 Conferir com a foto") + "</button>";
         (l0.links || []).forEach(function (u, i) {
           if (/^https:\/\/(drive|mail)\.google\.com\//.test(u)) html += "<a class='pequeno' target='_blank' rel='noopener' href='" + esc(u) + "'>" + (/mail\./.test(u) ? "✉️ Abrir o e-mail" : "📎 Abrir o original") + (l0.links.length > 1 ? " " + (i + 1) : "") + "</a>";
@@ -1092,12 +1110,80 @@
           var preco = function (c) { return c.unitario ? "R$ " + numeroBR(c.unitario, "unitario") : "sem preço"; };
           $("pr-achados").innerHTML = !b.total ? "<p>Nenhum produto com esse nome na planilha.</p>"
             : (b.total > b.itens.length ? "<p class='suave'>" + b.total + " produtos. Mostrando os " + b.itens.length + " comprados mais recentemente.</p>" : "") + b.itens.map(function (p) {
-                return "<div class='ficha'><b>" + esc(p.nome) + (p.unidade ? " (" + esc(p.unidade) + ")" : "") + "</b><br>Última: <b>" + preco(p.ultima) + "</b> em " + dataBR(p.ultima.data) + (p.ultima.fornecedor ? ", " + esc(p.ultima.fornecedor) : "") +
+                return "<div class='ficha'><b>" + esc(p.nome) + (p.unidade ? " (" + esc(p.unidade) + ")" : "") + "</b>" + tambem(p) + "<br>Última: <b>" + preco(p.ultima) + "</b> em " + dataBR(p.ultima.data) + (p.ultima.fornecedor ? ", " + esc(p.ultima.fornecedor) : "") +
                   (p.menor && p.vezes > 1 ? "<br><span class='suave'>Menor em 12 meses: " + preco(p.menor) + " em " + dataBR(p.menor.data) + (p.menor.fornecedor ? ", " + esc(p.menor.fornecedor) : "") + "</span>" : "") +
                   (p.compras.length > 1 ? "<details><summary>Ver " + (p.vezes > p.compras.length ? "as últimas " + p.compras.length + " de " + p.vezes : "as " + p.vezes) + " compras</summary><table><tr><th>Data</th><th>Fornecedor</th><th class='num'>Qtd</th><th class='num'>Preço</th></tr>" +
                     p.compras.map(function (c) { return "<tr><td>" + dataBR(c.data) + "</td><td>" + esc(c.fornecedor) + "</td><td class='num'>" + numeroBR(c.quantidade, "quantidade") + "</td><td class='num'>" + preco(c) + "</td></tr>"; }).join("") + "</table></details>" : "") + "</div>";
               }).join("");
         }).catch(function (e) { $("pr-achados").innerHTML = ""; erro(e); });
+      }
+
+      function tambem(p) { return p.outros && p.outros.length ? "<br><span class='suave'>Também: " + p.outros.map(esc).join("; ") + "</span>" : ""; }
+
+      // ------------------------------------------------ nomes diferentes do mesmo produto
+      var nomes = null, parManual = null;
+      function comUnidade(p) { return p.produto + (p.unidade ? " (" + p.unidade + ")" : ""); }
+      function abrirNomes() {
+        $("nm-abrir").disabled = true;
+        $("nm-lista").innerHTML = "<p class='suave'>Procurando…</p>";
+        return chamar("ceNomesIguais").then(desenharNomes)
+          .catch(function (e) { $("nm-lista").innerHTML = ""; erro(e); }).then(function () { $("nm-abrir").disabled = false; });
+      }
+      function escolhaDoNome(a, b, chamada) {
+        return "<div class='escolha' role='group' aria-label='Qual nome usar'>" + [a, b].map(function (p, i) {
+          return "<button style='overflow-wrap:anywhere' onclick=\"" + chamada + "," + i + ")\">Usar o nome<b>" + esc(comUnidade(p)) + "</b></button>";
+        }).join("") + "</div>";
+      }
+      function desenharNomes(r) {
+        nomes = r;
+        parManual = null;
+        $("nm-abrir").classList.add("oculto");
+        var s = r.sugestoes, preco = function (p) { return p.vezes + (p.vezes > 1 ? " compras" : " compra") + (p.ultimo ? ", última a R$ " + numeroBR(p.ultimo, "unitario") : ""); };
+        $("nm-lista").innerHTML =
+          (s.itens.length ? "<p><b>" + (s.total > 1 ? s.total + " pares parecidos." : "1 par parecido.") + "</b> Se for o mesmo produto, toque no nome que o app deve usar.</p>" : "<p class='suave'>Nenhum nome parecido esperando resposta.</p>") +
+          s.itens.map(function (x, i) {
+            return "<div class='ficha'>" + escolhaDoNome(x.a, x.b, "juntarSugestao(" + i) + "<div class='escolha suave' style='margin:0;text-align:center'><span>" + preco(x.a) + "</span><span>" + preco(x.b) + "</span></div>" +
+              "<button class='pequeno' onclick='saoDiferentes(" + i + ")'>São produtos diferentes</button></div>";
+          }).join("") +
+          "<details><summary>Juntar outros dois nomes</summary><datalist id='nm-op'>" + r.produtos.map(function (p) { return "<option value='" + esc(comUnidade(p)) + "'></option>"; }).join("") + "</datalist>" +
+          "<label class='campo' for='nm-a'>Um nome</label><input id='nm-a' list='nm-op' autocomplete='off' placeholder='Comece a digitar e escolha' /><label class='campo' for='nm-b'>O outro nome</label><input id='nm-b' list='nm-op' autocomplete='off' placeholder='Comece a digitar e escolha' />" +
+          "<button class='botao sec' onclick='escolherManual()'>Juntar estes dois</button><div id='nm-manual'></div></details>" +
+          (r.juntos.length ? "<details><summary>Nomes já juntos (" + r.juntos.length + ")</summary>" + r.juntos.map(function (j, i) {
+            return "<div class='ficha'>" + esc(comUnidade(j)) + "<br><span class='suave'>conta como <b>" + esc(comUnidade({ produto: j.principal, unidade: j.unidadePrincipal })) + "</b></span><br><button class='pequeno' onclick='separarNome(" + i + ")'>Separar</button></div>";
+          }).join("") + "</details>" : "");
+      }
+      // Um pedido por vez: os botões travam até a resposta, porque a lista muda de posição.
+      function pedirNomes(fn, args, feito) {
+        $("nm-lista").querySelectorAll("button").forEach(function (b) { b.disabled = true; });
+        return chamar.apply(null, [fn].concat(args)).then(function (r) {
+          if (r.confirmar) {
+            if (confirm(r.confirmar)) return pedirNomes(fn, args.concat([true]), feito);
+            return desenharNomes(nomes);
+          }
+          desenharNomes(r);
+          aviso(feito);
+          if ($("pr-busca").value.trim()) buscarProduto();
+          // Espera um valor que ainda esteja sendo salvo antes de recarregar a lista.
+          if (padroes.length) filaPadrao = filaPadrao.then(abrirPadroes);
+        }).catch(function (e) { desenharNomes(nomes); erro(e); });
+      }
+      function juntar(a, b, qual) {
+        var fica = qual ? b : a, vai = qual ? a : b;
+        pedirNomes("ceJuntarProdutos", [vai, fica], "Pronto: agora contam como “" + fica.produto + "”.");
+      }
+      function juntarSugestao(i, qual) { juntar(nomes.sugestoes.itens[i].a, nomes.sugestoes.itens[i].b, qual); }
+      function juntarManual(_, qual) { juntar(parManual[0], parManual[1], qual); }
+      function saoDiferentes(i) { pedirNomes("ceProdutosDiferentes", [nomes.sugestoes.itens[i].a, nomes.sugestoes.itens[i].b], "Certo, não vou sugerir de novo."); }
+      function separarNome(i) { pedirNomes("ceSepararProduto", [nomes.juntos[i]], "Pronto: os nomes voltaram a contar separados."); }
+      function escolherManual() {
+        var par = ["nm-a", "nm-b"].map(function (id) {
+          var q = semAcento($(id).value.trim());
+          return nomes.produtos.filter(function (p) { return semAcento(comUnidade(p)) === q; })[0];
+        });
+        if (!par[0] || !par[1]) return aviso("Escolha os dois nomes na lista que aparece ao digitar.", "atencao");
+        if (par[0] === par[1]) return aviso("Escolha dois nomes diferentes.", "atencao");
+        parManual = par;
+        $("nm-manual").innerHTML = "<p>Qual nome o app deve usar?</p>" + escolhaDoNome(par[0], par[1], "juntarManual(0");
       }
 
       // ------------------------------------------------ valores padrão
@@ -1124,7 +1210,7 @@
       function desenharPadroes() {
         var palavras = semAcento($("vp-filtro").value).split(/\s+/).filter(Boolean), soFaltam = $("vp-faltam").checked;
         var achados = padroes.map(function (p, i) { return i; }).filter(function (i) {
-          var p = padroes[i], n = semAcento(p.produto);
+          var p = padroes[i], n = semAcento([p.produto].concat(p.outros || []).join(" "));
           return (!soFaltam || (!p.padrao && !p.venda)) && palavras.every(function (w) { return n.indexOf(w) >= 0; });
         });
         var campo = function (i, c, nome) {
@@ -1132,7 +1218,7 @@
         };
         $("vp-itens").innerHTML = achados.slice(0, 40).map(function (i) {
           var p = padroes[i];
-          return "<div class='ficha'><b>" + esc(p.produto) + (p.unidade ? " (" + esc(p.unidade) + ")" : "") + "</b> <span id='vp-ok" + i + "' class='bom' role='status'></span><br><span class='suave'>" +
+          return "<div class='ficha'><b>" + esc(p.produto) + (p.unidade ? " (" + esc(p.unidade) + ")" : "") + "</b> <span id='vp-ok" + i + "' class='bom' role='status'></span>" + tambem(p) + "<br><span class='suave'>" +
             (p.ultimo ? "Último preço pago: R$ " + numeroBR(p.ultimo, "unitario") : "Sem compra com preço na planilha") + "</span><div class='grade'>" + campo(i, "padrao", "Valor padrão") + campo(i, "venda", "Preço de venda") + "</div></div>";
         }).join("") + (achados.length > 40 ? "<p class='suave'>Mostrando 40 de " + achados.length + ". Use a busca para achar os outros.</p>" : achados.length ? "" : "<p class='suave'>Nenhum produto aqui.</p>");
       }
