@@ -112,6 +112,9 @@
       .escolha button { border: 2px solid var(--borda); background: #fff; color: var(--texto); border-radius: 12px; padding: 10px 8px; font-size: .95rem; line-height: 1.3; }
       .escolha button b { display: block; font-size: 1.05rem; font-variant-numeric: tabular-nums; }
       .escolha button[aria-pressed="true"] { border-color: var(--azul); background: var(--azul-f); }
+      .medidor { height: 12px; border-radius: 6px; background: #e2e8f0; overflow: hidden; margin: 6px 0; }
+      .medidor span { display: block; height: 100%; background: var(--barra); }
+      .medidor.ruim span { background: var(--vermelho); }
       .bom, .item-abrir span.bom { color: var(--verde); font-weight: 600; }
       .ruim, .item-abrir span.ruim { color: var(--vermelho); font-weight: 600; }
       .teste li { list-style: none; padding: 6px 0; border-bottom: 1px solid #e2e8f0; }
@@ -229,6 +232,10 @@
           <p class="suave">Lido direto da sua planilha. Nada é alterado.</p>
         </div>
         <div class="cartao">
+          <h2>Limite de gasto por mês</h2>
+          <div id="rs-limite"></div>
+        </div>
+        <div class="cartao">
           <h2>Economia e lucro</h2>
           <div id="rs-economia"></div>
         </div>
@@ -321,7 +328,7 @@
       function semInternet(e) {
         return navigator.onLine === false || /network|conex|HTTP 0|failed to fetch|timeout/i.test((e && e.message) || String(e || ""));
       }
-      function aviso(texto, tipo) {
+      function aviso(texto, tipo, fica) {
         // Fica por cima, sem rolar a tela: quem está conferindo não perde o lugar. Erro espera ser fechado.
         var d = document.createElement("div");
         d.className = "msg " + (tipo || "ok");
@@ -332,7 +339,7 @@
         Array.prototype.slice.call($("avisos").children).forEach(function (v) { if (!v.classList.contains("erro")) v.remove(); });
         $("avisos").prepend(d);
         while ($("avisos").children.length > 2) $("avisos").lastChild.remove();
-        if (tipo !== "erro") setTimeout(function () { d.remove(); }, 6000);
+        if (tipo !== "erro" && !fica) setTimeout(function () { d.remove(); }, 6000);
       }
       // Para o relatório de suporte: sem nomes, números de nota nem e-mails.
       function redigir(t) {
@@ -1060,7 +1067,7 @@
           lancando = true;
           $("bt-lancar").disabled = true;
           $("bt-lancar").textContent = "Lançando… não feche a tela";
-          chamar("ceLancar", ids).then(function (r) { aviso((r.lancadas ? "✅ " : "⚠️ ") + r.mensagem, r.lancadas ? "ok" : "atencao"); }).catch(erro).then(function () {
+          chamar("ceLancar", ids).then(function (r) { aviso((r.lancadas ? "✅ " : "⚠️ ") + r.mensagem + (r.limite ? " ⚠️ " + r.limite : ""), r.lancadas && !r.limite ? "ok" : "atencao", !!r.limite); }).catch(erro).then(function () {
             lancando = false;
             carregarRevisao();
           });
@@ -1084,6 +1091,15 @@
               }).join("") + "<button class='botao sec' onclick='copiarLista()'>Copiar lista de compras</button><div id='pr-lista'></div>"
             : "<p class='suave'>Nada por enquanto. O lembrete aparece para produtos comprados em pelo menos 3 datas diferentes.</p>";
           html += "</div>";
+          if (r.temFornecedor) {
+            var mb = r.maisBarato, un = function (f) { return "R$ " + numeroBR(f.unitario, "unitario") + " · " + esc(f.nome) + " · " + dataBR(f.data); };
+            html += "<div class='cartao'><h2>Onde paguei menos</h2>" + (mb.total
+              ? "<p class='suave'>Sua última compra saiu mais cara que o último preço de outro fornecedor nos últimos 12 meses. Os preços são de datas diferentes: confirme antes de comprar.</p>" + mb.itens.map(function (p) {
+                  return "<div class='ficha'><b>" + esc(p.nome) + (p.unidade ? " (" + esc(p.unidade) + ")" : "") + "</b><br>Menor: <b>" + un(p.melhor) + "</b><br><span class='suave'>Última compra: " + un(p.atual) + "</span><br><span class='bom'>" + p.pct + "% mais barato</span>" +
+                    (p.naUltima ? "<span class='suave'>: seriam " + moeda(p.naUltima) + " a menos na última compra</span>" : "") + "</div>";
+                }).join("") + (mb.total > mb.itens.length ? "<p class='suave'>Mostrando " + mb.itens.length + " de " + mb.total + ", das maiores diferenças para as menores.</p>" : "")
+              : "<p class='suave'>Nenhuma diferença por enquanto. Aparece quando o mesmo produto foi comprado de dois fornecedores em 12 meses.</p>") + "</div>";
+          }
           if (r.temValidade) {
             html += "<div class='cartao'><h2>Validades próximas</h2>" + (r.validades.length
               ? "<p class='suave'>Vencidas há até 30 dias ou vencendo em 90 dias. O app não sabe o que já foi usado.</p>" + r.validades.map(function (x) {
@@ -1112,6 +1128,8 @@
             : (b.total > b.itens.length ? "<p class='suave'>" + b.total + " produtos. Mostrando os " + b.itens.length + " comprados mais recentemente.</p>" : "") + b.itens.map(function (p) {
                 return "<div class='ficha'><b>" + esc(p.nome) + (p.unidade ? " (" + esc(p.unidade) + ")" : "") + "</b>" + tambem(p) + "<br>Última: <b>" + preco(p.ultima) + "</b> em " + dataBR(p.ultima.data) + (p.ultima.fornecedor ? ", " + esc(p.ultima.fornecedor) : "") +
                   (p.menor && p.vezes > 1 ? "<br><span class='suave'>Menor em 12 meses: " + preco(p.menor) + " em " + dataBR(p.menor.data) + (p.menor.fornecedor ? ", " + esc(p.menor.fornecedor) : "") + "</span>" : "") +
+                  (p.fornecedores.length > 1 ? "<details><summary>Comparar " + p.fornecedores.length + " fornecedores</summary><p class='suave'>Último preço pago a cada um em 12 meses.</p><table><tr><th>Fornecedor</th><th>Data</th><th class='num'>Preço</th></tr>" +
+                    p.fornecedores.map(function (f, i) { return "<tr><td style='overflow-wrap:anywhere'>" + esc(f.nome) + (i ? "" : "<br><span class='bom'>menor preço</span>") + "</td><td>" + dataBR(f.data) + "</td><td class='num'>" + preco(f) + "</td></tr>"; }).join("") + "</table></details>" : "") +
                   (p.compras.length > 1 ? "<details><summary>Ver " + (p.vezes > p.compras.length ? "as últimas " + p.compras.length + " de " + p.vezes : "as " + p.vezes) + " compras</summary><table><tr><th>Data</th><th>Fornecedor</th><th class='num'>Qtd</th><th class='num'>Preço</th></tr>" +
                     p.compras.map(function (c) { return "<tr><td>" + dataBR(c.data) + "</td><td>" + esc(c.fornecedor) + "</td><td class='num'>" + numeroBR(c.quantidade, "quantidade") + "</td><td class='num'>" + preco(c) + "</td></tr>"; }).join("") + "</table></details>" : "") + "</div>";
               }).join("");
@@ -1187,17 +1205,21 @@
       }
 
       // ------------------------------------------------ valores padrão
-      var padroes = [], filaPadrao = Promise.resolve();
+      var padroes = [], ganho = null, filaPadrao = Promise.resolve();
       function abrirPadroes() {
         $("vp-abrir").disabled = true;
         $("vp-lista").innerHTML = "<p class='suave'>Carregando…</p>";
         return chamar("ceValoresPadrao").then(function (r) {
           padroes = r.itens;
+          ganho = r.ganho;
           $("vp-abrir").classList.add("oculto");
           var faltam = padroes.filter(function (p) { return !p.padrao && p.ultimo; }).length;
           $("vp-lista").innerHTML =
             (r.repetidos.length ? "<div class='msg atencao'>Na aba “Valores padrão” há produto repetido com valores diferentes: " + r.repetidos.map(esc).join(", ") + ". Deixe só uma linha de cada; até lá, eles ficam fora da conta.</div>" : "") +
             (faltam ? "<button class='botao sec' onclick='completarPadroes()'>Preencher os que faltam com o último preço pago</button>" : "") +
+            "<label class='campo' for='vp-ganho'>Quanto quero ganhar em cima do que pago (%)</label><input id='vp-ganho' inputmode='decimal' autocomplete='off' placeholder='Ex.: 30' value='" + (ganho ? numeroBR(ganho, "quantidade") : "") + "' onblur='salvarGanho()' onkeydown=\"if(event.key==='Enter')this.blur()\" />" +
+            "<p class='suave'>Com 30%, o que custou R$ 100,00 sai por R$ 130,00. O app sugere o preço de venda pelo último preço pago; você decide. Não inclui impostos nem outras despesas.</p>" +
+            "<div id='vp-ganho-todos'></div>" +
             "<label class='campo' for='vp-filtro'>Procurar produto</label><input id='vp-filtro' type='search' autocomplete='off' oninput='desenharPadroes()' />" +
             "<label class='marcar'><input type='checkbox' id='vp-faltam' onchange='desenharPadroes()' /> Só os que estão sem valor</label>" +
             "<div id='vp-itens'></div>" +
@@ -1216,11 +1238,48 @@
         var campo = function (i, c, nome) {
           return "<div><label class='campo' for='vp-" + c + i + "'>" + nome + "</label><input id='vp-" + c + i + "' inputmode='decimal' autocomplete='off' placeholder='0,00' value='" + numeroBR(padroes[i][c], "unitario") + "' onblur='salvarPadrao(" + i + ")' onkeydown=\"if(event.key==='Enter')this.blur()\" /></div>";
         };
+        var semVenda = ganho ? padroes.filter(function (p) { return !p.venda && p.ultimo; }).length : 0;
+        $("vp-ganho-todos").innerHTML = semVenda ? "<button class='botao sec' onclick='completarVenda()'>Preencher o preço de venda dos que estão sem (" + semVenda + ")</button>" : "";
         $("vp-itens").innerHTML = achados.slice(0, 40).map(function (i) {
           var p = padroes[i];
           return "<div class='ficha'><b>" + esc(p.produto) + (p.unidade ? " (" + esc(p.unidade) + ")" : "") + "</b> <span id='vp-ok" + i + "' class='bom' role='status'></span>" + tambem(p) + "<br><span class='suave'>" +
-            (p.ultimo ? "Último preço pago: R$ " + numeroBR(p.ultimo, "unitario") : "Sem compra com preço na planilha") + "</span><div class='grade'>" + campo(i, "padrao", "Valor padrão") + campo(i, "venda", "Preço de venda") + "</div></div>";
+            (p.ultimo ? "Último preço pago: R$ " + numeroBR(p.ultimo, "unitario") : "Sem compra com preço na planilha") + "</span><div class='grade'>" + campo(i, "padrao", "Valor padrão") + campo(i, "venda", "Preço de venda") + "</div><div id='vp-g" + i + "'>" + ganhoDoItem(i) + "</div></div>";
         }).join("") + (achados.length > 40 ? "<p class='suave'>Mostrando 40 de " + achados.length + ". Use a busca para achar os outros.</p>" : achados.length ? "" : "<p class='suave'>Nenhum produto aqui.</p>");
+      }
+      // Mesma conta do servidor (cePrecoDeVenda): porcentagem em cima do custo, centavo arredondado para cima.
+      function vendaSugerida(p) { return ganho && p.ultimo ? Math.ceil(Math.round(p.ultimo * (100 + ganho) * 1e4) / 1e4) / 100 : null; }
+      function ganhoDoItem(i) {
+        var p = padroes[i], s = vendaSugerida(p), html = "";
+        if (p.venda && p.ultimo) {
+          var pct = Math.round((p.venda / p.ultimo - 1) * 1000) / 10;
+          html += "<p class='suave'>Neste preço você " + (pct < 0 ? "<span class='ruim'>perde " : "<span class='bom'>ganha ") + numeroBR(Math.abs(pct), "quantidade") + "%</span> em relação ao último preço pago.</p>";
+        }
+        if (s && Math.abs(s - (p.venda || 0)) > 0.004) html += "<button class='pequeno' onclick='usarSugestao(" + i + ")'>Vender por " + moeda(s) + " (+" + numeroBR(ganho, "quantidade") + "%)</button>";
+        return html;
+      }
+      function usarSugestao(i) {
+        $("vp-venda" + i).value = numeroBR(vendaSugerida(padroes[i]), "unitario");
+        salvarPadrao(i);
+      }
+      function salvarGanho() {
+        var c = $("vp-ganho"), antes = c.defaultValue;
+        if (c.value === antes) return;
+        c.defaultValue = c.value;
+        // Na mesma fila dos valores: a lista só é redesenhada depois que tudo foi salvo.
+        filaPadrao = filaPadrao.then(function () { return chamar("ceSalvarGanho", c.value); }).then(function (n) {
+          ganho = n;
+          desenharPadroes();
+        }).catch(function (e) { c.defaultValue = antes; erro(e); });
+      }
+      function completarVenda() {
+        // A pergunta espera a fila: a % mostrada é a que está salva.
+        filaPadrao = filaPadrao.then(function () {
+          if (!ganho || !confirm("Preencher o preço de venda de quem está sem, com " + numeroBR(ganho, "quantidade") + "% em cima do último preço pago? Quem já tem preço não muda.")) return;
+          return chamar("ceCompletarVenda").then(function (n) {
+            aviso(n ? n + (n > 1 ? " preços de venda preenchidos." : " preço de venda preenchido.") : "Nenhum preço para preencher.");
+            return abrirPadroes();
+          });
+        }).catch(erro);
       }
       // Salva ao sair do campo, um por vez e na ordem.
       function salvarPadrao(i) {
@@ -1233,6 +1292,7 @@
         filaPadrao = filaPadrao.then(function () { return chamar("ceSalvarPadrao", enviado); }).then(function (r) {
           p.padrao = r.padrao; p.venda = r.venda;
           marca("✓ salvo");
+          if ($("vp-g" + i) && padroes[i] === p) $("vp-g" + i).innerHTML = ganhoDoItem(i);
         }).catch(function (e) {
           // Continua marcado como não salvo: sair do campo de novo tenta outra vez.
           a.defaultValue = antes[0]; b.defaultValue = antes[1];
@@ -1317,10 +1377,32 @@
           caixa.innerHTML = html + ir;
         }).catch(function (e) { caixa.innerHTML = ""; erro(e); });
       }
+      function desenharLimite(l, total) {
+        var campo = "<label class='campo' for='rs-lim'>" + (l.limite ? "Mudar o limite (vazio = sem limite)" : "Quanto quer gastar por mês, no máximo?") + "</label><input id='rs-lim' inputmode='decimal' autocomplete='off' placeholder='Ex.: 5.000,00' value='" + (l.limite ? brl(l.limite) : "") + "' /><button class='botao sec' onclick='salvarLimite()'>Salvar limite</button>";
+        if (!l.limite) return ($("rs-limite").innerHTML = "<p class='suave'>O app avisa quando o mês chegar a 80% do limite e quando passar. Ele nunca impede um lançamento.</p>" + campo);
+        var passou = l.gasto > l.limite;
+        $("rs-limite").innerHTML = "<p style='margin-bottom:0'><b>" + moeda(l.gasto) + "</b> de " + moeda(l.limite) + " (" + l.pct + "%)</p>" +
+          "<div class='medidor" + (passou ? " ruim" : "") + "' role='img' aria-label='" + l.pct + "% do limite'><span style='width:" + Math.max(0, Math.min(100, l.pct)) + "%'></span></div>" +
+          (passou ? "<div class='msg erro'>🔴 Passou do limite em " + moeda(-l.resta) + ".</div>"
+            : (l.gasto >= l.limite * 0.8 ? "<div class='msg atencao'>🟡 Perto do limite: restam " : "<p>Restam <b>") + moeda(l.resta) + (l.gasto >= l.limite * 0.8 ? "" : "</b>") +
+              (l.dias === null ? "" : l.dias ? ", e " + (l.dias > 1 ? "faltam " + l.dias + " dias" : "falta 1 dia") + " para o mês acabar" : ", e hoje é o último dia do mês") + "." + (l.gasto >= l.limite * 0.8 ? "</div>" : "</p>")) +
+          (Math.abs(l.gasto - total) > 0.01 ? "<p class='suave'>Aqui conta o que foi pago, sem os descontos. Por isso é diferente do total do mês acima.</p>" : "") +
+          "<details><summary>Mudar o limite</summary>" + campo + "</details>";
+      }
+      function salvarLimite() {
+        chamar("ceSalvarLimite", $("rs-lim").value).then(function (n) {
+          aviso(n ? "Limite salvo: " + moeda(n) + " por mês." : "Pronto: sem limite por mês.");
+          carregarResumo();
+        }).catch(erro);
+      }
       function carregarResumo() {
         carregarEconomia();
+        var pedido = $("rs-mes").value;
+        $("rs-limite").innerHTML = "<p class='suave'>Carregando…</p>";
         $("rs-conteudo").innerHTML = "<p class='suave'>Carregando…</p>";
-        chamar("ceResumo", $("rs-mes").value).then(function (r) {
+        chamar("ceResumo", pedido).then(function (r) {
+          if (pedido !== $("rs-mes").value) return;
+          desenharLimite(r.limite, r.total);
           var dif = r.anterior ? Math.round((r.total / r.anterior - 1) * 100) : null;
           var meses = r.meses.map(function (m) { return { nome: nomeMes(m.mes), valor: m.valor }; });
           $("rs-conteudo").innerHTML =
@@ -1330,7 +1412,7 @@
             "<h3>Por categoria</h3>" + barras(r.porCategoria) + tabela(r.porCategoria, "Categoria") +
             "<h3>Maiores fornecedores</h3>" + barras(r.porFornecedor) + tabela(r.porFornecedor, "Fornecedor") +
             "<h3>Últimos 6 meses</h3>" + barras(meses) + tabela(meses, "Mês");
-        }).catch(function (e) { $("rs-conteudo").innerHTML = ""; erro(e); });
+        }).catch(function (e) { $("rs-conteudo").innerHTML = $("rs-limite").innerHTML = ""; erro(e); });
       }
 
       // ------------------------------------------------ histórico

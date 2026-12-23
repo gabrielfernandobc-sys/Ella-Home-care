@@ -53,7 +53,9 @@ a conta da nota fechando; fica em `_rateado`, amarelo e com desfazer: `ceRatearD
 duplicata usam os dois totais (`ceChavesDaNota`). Aba visível "Valores padrão": é da pessoa; o app só acrescenta linhas e só muda
 as duas células de valor do produto que ela editou no app (nunca fórmula). Economia/lucro usam sempre o valor pago e dizem
 o que ficou fora da conta; previsão é sempre mostrada como estimativa. Nomes do mesmo
-produto (`CE_Nomes`): só a pessoa liga, vale só nas contas (`ceAplicarNomes`), nunca muda a planilha nem junta unidades. Versão em `CE_VERSAO` = `apps-script/VERSAO`. Relatório de erro passa por `ceRedigir` (sem dados de notas).
+produto (`CE_Nomes`): só a pessoa liga, vale só nas contas (`ceAplicarNomes`), nunca muda a planilha nem junta unidades. Preço de venda
+pelo ganho (`cfg.ganho`, % em cima do custo) é sugestão; em lote só preenche célula vazia. Comparação de fornecedores e limite do mês
+(`cfg.limiteMes`) usam o valor pago, só leem e só avisam: o limite nunca impede lançar nem pode derrubar um lançamento já gravado. Versão em `CE_VERSAO` = `apps-script/VERSAO`. Relatório de erro passa por `ceRedigir` (sem dados de notas).
 
 ## Stack
 
